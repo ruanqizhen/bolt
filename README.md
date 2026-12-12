@@ -69,14 +69,12 @@
 - **构建与热更新**: [Vite](https://vitejs.dev/)
 - **开发语言**: [TypeScript](https://www.typescriptlang.org/) (严格类型，保障复杂物理运算的稳定性)
 - **状态与逻辑**: 自定义轻量级 ECS (Entity-Component-System) 架构思想
-- **模型与动画**: 2D Sprite 贴图素材，通过 Three.js 的 PlaneGeometry 透视渲染实现复古风的 2.5D 视觉体验
+- **模型与动画**: 全部精灵由代码绘制（Canvas 路径/渐变，见 `src/systems/SpritePainter.ts`），无图片资源；通过 Three.js 的 PlaneGeometry 透视渲染实现复古风的 2.5D 视觉体验
 
 ### 📂 核心目录结构
 
 ```text
 bolt/
-├── public/                 # 静态挂载资源 (网站 Icon, Texture 图片资源)
-│   └── assets/             # 游内各类型图片的 2D Sprite 素材
 ├── src/
 │   ├── assets/
 │   │   └── configs/        # 数据驱动层 (关卡与敌人生成的 JSON 配置)

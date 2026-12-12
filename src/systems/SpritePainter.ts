@@ -1,0 +1,796 @@
+/**
+ * SpritePainter — every ship, boss and background is drawn in code
+ * with Canvas 2D paths and gradients, matching the original PNG
+ * artwork's silhouette and colours. No image assets are loaded.
+ *
+ * Sprites are painted in a 100x100 design space (bosses 160x120,
+ * backgrounds 512x512) onto supersampled canvases, so they stay
+ * crisp at any display size.
+ */
+
+type Ctx = CanvasRenderingContext2D;
+type Painter = (g: Ctx) => void;
+
+// ---------- helpers ----------
+function path(g: Ctx, pts: number[][], fill: string | CanvasGradient,
+              stroke?: string, lw = 1.2): void {
+  g.beginPath();
+  g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.length === 2) g.lineTo(p[0], p[1]);
+    else if (p.length === 4) g.quadraticCurveTo(p[0], p[1], p[2], p[3]);
+    else g.bezierCurveTo(p[0], p[1], p[2], p[3], p[4], p[5]);
+  }
+  g.closePath();
+  g.fillStyle = fill;
+  g.fill();
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw; g.stroke(); }
+}
+
+function grad(g: Ctx, x0: number, y0: number, x1: number, y1: number,
+              stops: [number, string][]): CanvasGradient {
+  const gr = g.createLinearGradient(x0, y0, x1, y1);
+  stops.forEach(([o, c]) => gr.addColorStop(o, c));
+  return gr;
+}
+
+function glow(g: Ctx, x: number, y: number, r: number, inner: string, outer: string): void {
+  const gr = g.createRadialGradient(x, y, 0, x, y, r);
+  gr.addColorStop(0, inner);
+  gr.addColorStop(1, outer);
+  g.fillStyle = gr;
+  g.beginPath();
+  g.arc(x, y, r, 0, Math.PI * 2);
+  g.fill();
+}
+
+function ellipse(g: Ctx, x: number, y: number, rx: number, ry: number,
+                 fill: string | CanvasGradient, stroke?: string, lw = 1): void {
+  g.beginPath();
+  g.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  g.fillStyle = fill;
+  g.fill();
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw; g.stroke(); }
+}
+
+function line(g: Ctx, pts: number[][], stroke: string, lw: number): void {
+  g.beginPath();
+  g.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.length === 2) g.lineTo(p[0], p[1]);
+    else g.quadraticCurveTo(p[0], p[1], p[2], p[3]);
+  }
+  g.strokeStyle = stroke;
+  g.lineWidth = lw;
+  g.lineCap = 'round';
+  g.stroke();
+}
+
+/** Draw the right half, then mirror it to the left. */
+function mirrored(g: Ctx, cx: number, fn: () => void): void {
+  fn();
+  g.save();
+  g.translate(cx * 2, 0);
+  g.scale(-1, 1);
+  fn();
+  g.restore();
+}
+
+function makeCanvas(w: number, h: number, designW: number, designH: number,
+                    painter: Painter): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d')!;
+  g.scale(w / designW, h / designH);
+  painter(g);
+  return c;
+}
+
+// ---------- generic fighter (nose up, 100x100) ----------
+interface FighterStyle {
+  hull: [string, string, string];   // light, mid, dark
+  wing: [string, string];
+  edge: string;
+  canopy: string;
+  accent: string;
+  glowColor: string;                // rgba inner
+  glowFade: string;
+  wingShape: 'swept' | 'delta' | 'bat' | 'broad' | 'prong';
+  pods?: boolean;                   // twin side pods
+  fins?: boolean;                   // twin tail fins up
+}
+
+function drawFighter(g: Ctx, s: FighterStyle): void {
+  const cx = 50;
+  mirrored(g, cx, () => {
+    // main wing
+    if (s.wingShape === 'delta') {
+      path(g, [[54, 34], [92, 74], [88, 82], [56, 66]],
+        grad(g, 54, 34, 92, 82, [[0, s.wing[0]], [1, s.wing[1]]]), s.edge, 1.4);
+    } else if (s.wingShape === 'bat') {
+      path(g, [[54, 40], [80, 30], [94, 44], [86, 52], [92, 66], [74, 62], [78, 78], [58, 66]],
+        grad(g, 54, 30, 94, 78, [[0, s.wing[0]], [1, s.wing[1]]]), s.edge, 1.4);
+    } else if (s.wingShape === 'broad') {
+      path(g, [[54, 36], [88, 46], [92, 66], [84, 78], [56, 68]],
+        grad(g, 54, 36, 92, 78, [[0, s.wing[0]], [1, s.wing[1]]]), s.edge, 1.4);
+    } else if (s.wingShape === 'prong') {
+      // long forward prong + swept wing (elite style)
+      path(g, [[60, 88], [66, 30], [72, 8], [76, 30], [80, 66], [92, 84], [70, 80], [62, 92]],
+        grad(g, 60, 8, 92, 92, [[0, s.wing[0]], [1, s.wing[1]]]), s.edge, 1.4);
+    } else { // swept
+      path(g, [[54, 38], [90, 68], [86, 76], [56, 62]],
+        grad(g, 54, 38, 90, 76, [[0, s.wing[0]], [1, s.wing[1]]]), s.edge, 1.4);
+    }
+    // wing accent stripe
+    line(g, [[60, 52], [82, 70]], s.accent, 2.4);
+    // tail fin
+    if (s.fins) {
+      path(g, [[58, 78], [66, 58], [70, 80], [62, 86]],
+        grad(g, 58, 58, 70, 86, [[0, s.hull[0]], [1, s.hull[2]]]), s.edge, 1.2);
+    }
+    // side pod
+    if (s.pods) {
+      path(g, [[66, 30], [73, 38, 73, 62, 68, 74], [63, 78, 59, 74, 59, 62],
+               [59, 42, 61, 33, 66, 30]],
+        grad(g, 59, 30, 73, 78, [[0, s.hull[0]], [0.6, s.hull[1]], [1, s.hull[2]]]), s.edge, 1.3);
+      glow(g, 66, 76, 7, s.glowColor, s.glowFade);
+      ellipse(g, 66, 74, 2.6, 3.4, '#ffffff');
+    }
+    // cannon
+    line(g, [[57, 30], [57, 14]], s.edge, 2.6);
+  });
+  // fuselage
+  path(g, [[50, 4], [57, 22, 59, 48, 57, 72], [56, 86, 53, 92, 50, 93],
+           [47, 92, 44, 86, 43, 72], [41, 48, 43, 22, 50, 4]],
+    grad(g, 41, 4, 59, 93, [[0, s.hull[0]], [0.55, s.hull[1]], [1, s.hull[2]]]), s.edge, 1.5);
+  // spine highlight + panel lines
+  line(g, [[50, 12], [50, 88]], 'rgba(255,255,255,0.35)', 1.6);
+  line(g, [[44, 58], [56, 58]], 'rgba(0,0,0,0.35)', 1.2);
+  line(g, [[45, 74], [55, 74]], 'rgba(0,0,0,0.35)', 1.2);
+  // canopy
+  path(g, [[50, 20], [54.5, 30, 54.5, 42, 50, 48], [45.5, 42, 45.5, 30, 50, 20]],
+    grad(g, 45, 20, 55, 48, [[0, '#ffffff'], [0.35, s.canopy], [1, s.edge]]), s.edge, 1);
+  // core light
+  glow(g, 50, 66, 9, s.glowColor, s.glowFade);
+  ellipse(g, 50, 66, 3, 3, '#ffffff');
+  // engine glow
+  glow(g, 50, 93, 10, s.glowColor, s.glowFade);
+  ellipse(g, 50, 91, 3.4, 4.4, '#ffffff');
+}
+
+/** Fighter pointing down (most enemies fly toward the player). */
+function fighterDown(s: FighterStyle): Painter {
+  return (g) => {
+    g.save();
+    g.translate(50, 50);
+    g.rotate(Math.PI);
+    g.translate(-50, -50);
+    drawFighter(g, s);
+    g.restore();
+  };
+}
+
+// ---------- bespoke sprites (100x100) ----------
+function drawAaTurret(g: Ctx): void {
+  // red four-armed turret, top-down
+  for (let i = 0; i < 4; i++) {
+    g.save();
+    g.translate(50, 50);
+    g.rotate(i * Math.PI / 2);
+    path(g, [[-7, -14], [0, -46], [7, -14], [4, -6], [-4, -6]],
+      grad(g, 0, -46, 0, -6, [[0, '#e8384e'], [1, '#7a1020']]), '#42060f', 1.3);
+    glow(g, 0, -38, 8, 'rgba(255,90,110,0.95)', 'rgba(255,0,60,0)');
+    ellipse(g, 0, -38, 3, 3, '#ffd9de');
+    g.restore();
+  }
+  ellipse(g, 50, 50, 21, 21, grad(g, 30, 30, 70, 70, [[0, '#c22438'], [1, '#5e0c18']]), '#42060f', 1.6);
+  ellipse(g, 50, 50, 13, 13, grad(g, 38, 38, 62, 62, [[0, '#e8384e'], [1, '#8a1426']]), '#42060f', 1.2);
+  glow(g, 50, 50, 11, 'rgba(255,120,140,0.95)', 'rgba(255,0,60,0)');
+  ellipse(g, 50, 50, 4.5, 4.5, '#ffe2e6');
+}
+
+function drawAlienCore(g: Ctx): void {
+  // purple insectoid with butterfly wings, head up
+  mirrored(g, 50, () => {
+    path(g, [[54, 34], [76, 10, 94, 8, 95, 20], [94, 34, 78, 42, 60, 44]],
+      grad(g, 54, 10, 95, 44, [[0, '#d94fd9'], [1, '#6a1478']]), '#38084a', 1.4);
+    path(g, [[56, 48], [82, 46, 92, 58, 86, 70], [78, 80, 62, 74, 56, 62]],
+      grad(g, 56, 46, 92, 80, [[0, '#b832c8'], [1, '#52106a']]), '#38084a', 1.4);
+    line(g, [[58, 38], [88, 20]], 'rgba(56,8,74,0.7)', 1.3);
+    line(g, [[58, 56], [84, 64]], 'rgba(56,8,74,0.7)', 1.3);
+    ellipse(g, 82, 26, 4, 3, 'rgba(255,180,255,0.8)');
+    // legs
+    line(g, [[56, 62], [70, 78, 66, 92]], '#7a1e96', 3);
+    line(g, [[54, 72], [62, 86, 56, 96]], '#7a1e96', 3);
+    // antenna
+    line(g, [[54, 18], [64, 6, 74, 4]], '#a832c8', 2.2);
+    glow(g, 74, 4, 5, 'rgba(255,120,255,0.9)', 'rgba(200,0,255,0)');
+  });
+  // segmented body
+  path(g, [[50, 12], [58, 26, 59, 52, 55, 78], [53, 90, 47, 90, 45, 78],
+           [41, 52, 42, 26, 50, 12]],
+    grad(g, 41, 12, 59, 90, [[0, '#8a2aa8'], [0.6, '#4e1466'], [1, '#2a0a3d']]), '#38084a', 1.5);
+  [34, 46, 58, 70].forEach(y => line(g, [[44, y], [50, y + 4, 56, y]], 'rgba(255,170,255,0.45)', 1.4));
+  glow(g, 50, 30, 12, 'rgba(255,90,255,0.95)', 'rgba(200,0,255,0)');
+  ellipse(g, 50, 30, 4.6, 4.6, '#ffe0ff');
+  ellipse(g, 45, 20, 2.4, 2.4, '#ff5e7a');
+  ellipse(g, 55, 20, 2.4, 2.4, '#ff5e7a');
+}
+
+function drawArtilleryCarrier(g: Ctx): void {
+  // grey gunship, twin cannons up, pink lights, nose down
+  mirrored(g, 50, () => {
+    path(g, [[58, 30], [84, 22], [90, 44], [82, 66], [60, 60]],
+      grad(g, 58, 22, 90, 66, [[0, '#c8ccd2'], [1, '#6e747c']]), '#34383e', 1.4);
+    // cannon barrel
+    path(g, [[70, 30], [70, 6], [76, 6], [76, 30]], '#9aa0a8', '#34383e', 1.2);
+    ellipse(g, 73, 7, 3.4, 2.4, '#2c2f34');
+    glow(g, 78, 52, 7, 'rgba(255,110,180,0.9)', 'rgba(255,0,140,0)');
+    ellipse(g, 78, 52, 2.6, 2.6, '#ffd9ec');
+  });
+  path(g, [[50, 16], [60, 30, 62, 58, 56, 82], [53, 92, 47, 92, 44, 82],
+           [38, 58, 40, 30, 50, 16]],
+    grad(g, 38, 16, 62, 92, [[0, '#d6dade'], [0.55, '#8f959e'], [1, '#4c5158']]), '#34383e', 1.5);
+  line(g, [[50, 24], [50, 86]], 'rgba(255,255,255,0.4)', 1.6);
+  [42, 56, 70].forEach(y => line(g, [[43, y], [57, y]], 'rgba(0,0,0,0.35)', 1.3));
+  glow(g, 50, 34, 10, 'rgba(255,110,180,0.95)', 'rgba(255,0,140,0)');
+  ellipse(g, 50, 34, 3.6, 3.6, '#ffe0f0');
+  glow(g, 50, 90, 9, 'rgba(255,110,180,0.8)', 'rgba(255,0,140,0)');
+}
+
+function drawBulletTower(g: Ctx): void {
+  // round metal tower, blue core, four barrels
+  for (let i = 0; i < 4; i++) {
+    g.save();
+    g.translate(50, 50);
+    g.rotate(i * Math.PI / 2 + Math.PI / 4);
+    path(g, [[-5, -30], [-5, -47], [5, -47], [5, -30]], '#7e868f', '#2e3339', 1.3);
+    ellipse(g, 0, -47, 5, 3, '#22262b');
+    g.restore();
+  }
+  ellipse(g, 50, 50, 40, 40, grad(g, 12, 12, 88, 88, [[0, '#aeb6bf'], [0.6, '#6e767f'], [1, '#3a4047']]), '#22262b', 1.8);
+  ellipse(g, 50, 50, 30, 30, grad(g, 22, 22, 78, 78, [[0, '#98a1ab'], [1, '#4c535b']]), '#2e3339', 1.4);
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4;
+    ellipse(g, 50 + Math.cos(a) * 35, 50 + Math.sin(a) * 35, 2.6, 2.6, '#d6dce2', '#2e3339', 0.8);
+  }
+  ellipse(g, 50, 50, 19, 19, grad(g, 34, 34, 66, 66, [[0, '#5e6a75'], [1, '#2c343c']]), '#1c2126', 1.4);
+  glow(g, 50, 50, 17, 'rgba(90,200,255,0.95)', 'rgba(0,120,255,0)');
+  ellipse(g, 50, 50, 8, 8, grad(g, 43, 43, 57, 57, [[0, '#eaf8ff'], [1, '#1a7ad8']]), '#0e4a80', 1.2);
+}
+
+function drawFairy(g: Ctx): void {
+  // pink cat-eared fairy with pale wings and green dress
+  mirrored(g, 50, () => {
+    path(g, [[46, 44], [24, 30, 10, 40, 14, 56], [18, 72, 38, 70, 46, 60]],
+      'rgba(240,248,190,0.92)', 'rgba(170,190,110,0.9)', 1.4);
+    path(g, [[47, 62], [30, 62, 22, 74, 30, 84], [38, 90, 46, 80, 47, 70]],
+      'rgba(230,242,175,0.9)', 'rgba(170,190,110,0.9)', 1.3);
+    // cat ear
+    path(g, [[36, 22], [34, 6], [46, 14]], '#f7c9d9', '#d98aa8', 1.3);
+    path(g, [[37, 18], [36, 10], [43, 15]], '#f28bb4');
+  });
+  // dress
+  path(g, [[50, 52], [62, 78, 64, 90, 58, 94], [42, 94, 36, 90, 38, 78], [40, 62, 44, 54, 50, 52]],
+    grad(g, 38, 52, 62, 94, [[0, '#cde89a'], [1, '#7ab84e']]), '#4e7a2e', 1.4);
+  ellipse(g, 50, 70, 5, 6, '#fff6c9');
+  // arms
+  line(g, [[42, 60], [32, 70]], '#f7c9d9', 5);
+  line(g, [[58, 60], [68, 70]], '#f7c9d9', 5);
+  // head + hair
+  ellipse(g, 50, 36, 21, 19, grad(g, 30, 18, 70, 55, [[0, '#ffe3ee'], [1, '#f2a9c4']]), '#d98aa8', 1.4);
+  path(g, [[30, 34], [32, 16, 68, 16, 70, 34], [64, 26, 58, 32, 50, 27], [42, 32, 36, 26, 30, 34]],
+    grad(g, 30, 14, 70, 36, [[0, '#f2f7c9'], [1, '#c4d97e']]), '#9ab85e', 1.3);
+  // face
+  ellipse(g, 42, 40, 2.6, 3.6, '#4a2c38');
+  ellipse(g, 58, 40, 2.6, 3.6, '#4a2c38');
+  ellipse(g, 43, 38.5, 1, 1.4, '#ffffff');
+  ellipse(g, 59, 38.5, 1, 1.4, '#ffffff');
+  ellipse(g, 36, 46, 3.6, 2.4, 'rgba(255,130,170,0.65)');
+  ellipse(g, 64, 46, 3.6, 2.4, 'rgba(255,130,170,0.65)');
+  line(g, [[47, 47], [50, 49, 53, 47]], '#c25e84', 1.6);
+}
+
+function drawLaserTower(g: Ctx): void {
+  // blue crystal spire tower
+  path(g, [[50, 4], [60, 34, 64, 66, 72, 92], [28, 92], [36, 66, 40, 34, 50, 4]],
+    grad(g, 28, 4, 72, 92, [[0, '#7ac2ff'], [0.5, '#2456c8'], [1, '#0e2460']]), '#081640', 1.6);
+  path(g, [[50, 4], [56, 40, 58, 70, 62, 92], [38, 92], [42, 70, 44, 40, 50, 4]],
+    grad(g, 38, 4, 62, 92, [[0, '#c9e8ff'], [0.5, '#4a8ae8'], [1, '#16307a']]), '#081640', 1.2);
+  line(g, [[50, 10], [50, 88]], 'rgba(255,255,255,0.55)', 2);
+  mirrored(g, 50, () => {
+    path(g, [[64, 62], [84, 78], [88, 92], [68, 92]],
+      grad(g, 64, 62, 88, 92, [[0, '#3a6ad8'], [1, '#12265e']]), '#081640', 1.3);
+  });
+  glow(g, 50, 52, 16, 'rgba(140,220,255,0.95)', 'rgba(0,120,255,0)');
+  ellipse(g, 50, 52, 5.5, 7, '#eaf8ff');
+  glow(g, 50, 8, 10, 'rgba(160,230,255,0.9)', 'rgba(0,140,255,0)');
+}
+
+function drawMissileSilo(g: Ctx): void {
+  // red circular silo, concentric rings, glowing core
+  ellipse(g, 50, 50, 46, 46, grad(g, 6, 6, 94, 94, [[0, '#8a1420'], [1, '#42060e']]), '#2c040a', 1.8);
+  ellipse(g, 50, 50, 38, 38, grad(g, 14, 14, 86, 86, [[0, '#c22434'], [1, '#6e0e1a']]), '#42060f', 1.5);
+  for (let i = 0; i < 12; i++) {
+    const a = i * Math.PI / 6;
+    ellipse(g, 50 + Math.cos(a) * 33, 50 + Math.sin(a) * 33, 3.2, 3.2, '#e8384e', '#42060f', 0.9);
+  }
+  ellipse(g, 50, 50, 27, 27, grad(g, 25, 25, 75, 75, [[0, '#a81a2a'], [1, '#52101a']]), '#38060e', 1.4);
+  ellipse(g, 50, 50, 18, 18, grad(g, 34, 34, 66, 66, [[0, '#6e2a30'], [1, '#2c1216']]), '#1c080c', 1.3);
+  glow(g, 50, 50, 17, 'rgba(255,170,60,0.95)', 'rgba(255,80,0,0)');
+  ellipse(g, 50, 50, 8.5, 8.5, grad(g, 42, 42, 58, 58, [[0, '#fff2c9'], [1, '#e86a00']]), '#8a3d00', 1.2);
+}
+
+function drawMissileTruck(g: Ctx): void {
+  // green missile truck, top-down, launch tubes up
+  mirrored(g, 50, () => {
+    // wheels
+    [[30, 34], [30, 62], [30, 84]].forEach(p => {
+      path(g, [[p[0] - 5, p[1] - 8], [p[0] + 3, p[1] - 8], [p[0] + 3, p[1] + 8], [p[0] - 5, p[1] + 8]],
+        '#1e2420', '#0c100e', 1);
+    });
+    // launch tubes
+    [38, 46].forEach(x => {
+      path(g, [[x, 44], [x, 8], [x + 6, 8], [x + 6, 44]],
+        grad(g, x, 8, x + 6, 44, [[0, '#7ab86a'], [1, '#3d6e34']]), '#1e3a1a', 1.1);
+      ellipse(g, x + 3, 9, 3, 2.2, '#14260f');
+    });
+  });
+  // hull
+  path(g, [[32, 40], [68, 40], [70, 88], [64, 94], [36, 94], [30, 88]],
+    grad(g, 30, 40, 70, 94, [[0, '#5e9a4e'], [0.6, '#3d6e34'], [1, '#24401e']]), '#16280f', 1.6);
+  // cab
+  path(g, [[36, 66], [64, 66], [66, 90], [34, 90]],
+    grad(g, 34, 66, 66, 90, [[0, '#6eaa5a'], [1, '#2e5426']]), '#16280f', 1.3);
+  path(g, [[40, 70], [60, 70], [61, 80], [39, 80]], '#bfe8d9', '#16280f', 1);
+  line(g, [[50, 42], [50, 64]], 'rgba(255,255,255,0.35)', 1.6);
+  glow(g, 38, 92, 6, 'rgba(255,240,170,0.9)', 'rgba(255,220,80,0)');
+  glow(g, 62, 92, 6, 'rgba(255,240,170,0.9)', 'rgba(255,220,80,0)');
+}
+
+function drawParasiteTank(g: Ctx): void {
+  // gold biomechanical tank, glowing core
+  mirrored(g, 50, () => {
+    path(g, [[56, 26], [80, 16, 92, 34, 88, 58], [84, 80, 68, 92, 56, 86]],
+      grad(g, 56, 16, 92, 92, [[0, '#c89a3a'], [0.6, '#7a5a1c'], [1, '#3d2c0c']]), '#241a06', 1.5);
+    line(g, [[62, 34], [84, 44]], 'rgba(36,26,6,0.7)', 2);
+    line(g, [[62, 56], [84, 64]], 'rgba(36,26,6,0.7)', 2);
+    // claw legs
+    line(g, [[66, 80], [80, 92, 76, 98]], '#8a6a24', 4);
+    line(g, [[58, 86], [66, 96, 60, 99]], '#8a6a24', 4);
+    glow(g, 76, 40, 7, 'rgba(255,190,80,0.9)', 'rgba(255,140,0,0)');
+  });
+  path(g, [[50, 10], [60, 26, 62, 58, 56, 84], [53, 94, 47, 94, 44, 84],
+           [38, 58, 40, 26, 50, 10]],
+    grad(g, 38, 10, 62, 94, [[0, '#d8aa44'], [0.55, '#8a6a24'], [1, '#453208']]), '#241a06', 1.6);
+  [30, 44, 58, 72].forEach(y => line(g, [[43, y], [50, y + 4, 57, y]], 'rgba(255,230,170,0.5)', 1.5));
+  // shell spikes
+  mirrored(g, 50, () => {
+    [[62, 30], [70, 46], [68, 64], [60, 80]].forEach(p => {
+      path(g, [[p[0], p[1]], [p[0] + 13, p[1] - 5], [p[0] + 3, p[1] + 8]],
+        '#8a6a24', '#241a06', 1.2);
+    });
+  });
+  glow(g, 50, 48, 16, 'rgba(255,190,70,0.95)', 'rgba(255,130,0,0)');
+  ellipse(g, 50, 48, 6.5, 6.5, '#fff0c9');
+  ellipse(g, 44, 24, 2.6, 2.6, '#ff8a3d');
+  ellipse(g, 56, 24, 2.6, 2.6, '#ff8a3d');
+}
+
+function drawScoutDrone(g: Ctx): void {
+  // green jellyfish drone with tentacles
+  mirrored(g, 50, () => {
+    path(g, [[48, 40], [30, 26, 12, 34, 12, 50], [12, 64, 32, 66, 44, 56]],
+      grad(g, 12, 26, 48, 66, [[0, '#a8f2d9'], [1, '#2e9a7a']]), '#14503c', 1.4);
+    // tentacles
+    line(g, [[24, 62], [20, 80, 26, 94]], 'rgba(140,230,200,0.85)', 3);
+    line(g, [[36, 64], [34, 82, 40, 96]], 'rgba(140,230,200,0.85)', 3);
+    glow(g, 26, 48, 8, 'rgba(160,255,220,0.9)', 'rgba(0,220,160,0)');
+  });
+  path(g, [[50, 14], [64, 24, 68, 44, 60, 58], [54, 66, 46, 66, 40, 58],
+           [32, 44, 36, 24, 50, 14]],
+    grad(g, 32, 14, 68, 66, [[0, '#c9f7e2'], [0.55, '#4ec49a'], [1, '#1c6e52']]), '#14503c', 1.5);
+  line(g, [[50, 20], [50, 60]], 'rgba(255,255,255,0.5)', 2);
+  glow(g, 50, 42, 15, 'rgba(190,255,170,0.95)', 'rgba(80,230,80,0)');
+  ellipse(g, 50, 42, 6, 7.5, '#f4ffc9');
+  line(g, [[46, 62], [44, 82, 48, 96]], 'rgba(160,240,210,0.9)', 3.4);
+  line(g, [[54, 62], [56, 82, 52, 96]], 'rgba(160,240,210,0.9)', 3.4);
+}
+
+function drawSerpentDrone(g: Ctx): void {
+  // green manta-ray drone, wide crescent wings
+  mirrored(g, 50, () => {
+    path(g, [[50, 34], [74, 22, 94, 30, 96, 44], [96, 56, 80, 60, 64, 54], [54, 48, 50, 42, 50, 34]],
+      grad(g, 50, 22, 96, 60, [[0, '#4ed9a8'], [1, '#14785a']]), '#0a4232', 1.5);
+    line(g, [[56, 40], [86, 42]], 'rgba(255,255,255,0.45)', 1.8);
+    glow(g, 88, 44, 6, 'rgba(160,255,220,0.9)', 'rgba(0,220,160,0)');
+  });
+  path(g, [[50, 22], [57, 38, 57, 62, 50, 88], [43, 62, 43, 38, 50, 22]],
+    grad(g, 43, 22, 57, 88, [[0, '#7ae8c2'], [0.6, '#22a87e'], [1, '#0e5c44']]), '#0a4232', 1.5);
+  glow(g, 50, 46, 12, 'rgba(190,255,220,0.95)', 'rgba(0,230,170,0)');
+  ellipse(g, 50, 46, 4.4, 5.4, '#eafff4');
+}
+
+function drawUfo(g: Ctx): void {
+  // gold flying saucer with dome and rim lights
+  glow(g, 50, 62, 34, 'rgba(255,220,110,0.55)', 'rgba(255,190,0,0)');
+  ellipse(g, 50, 58, 46, 17, grad(g, 6, 42, 94, 74, [[0, '#e8c85e'], [0.55, '#a87e24'], [1, '#5e440e']]), '#3d2c06', 1.7);
+  ellipse(g, 50, 52, 38, 13, grad(g, 14, 40, 86, 64, [[0, '#f7e29a'], [1, '#b8902e']]), '#6e5412', 1.3);
+  for (let i = 0; i < 9; i++) {
+    const x = 16 + i * 8.5;
+    const y = 58 + Math.sin((i / 8) * Math.PI) * 7;
+    glow(g, x, y, 5.5, 'rgba(255,240,170,0.95)', 'rgba(255,200,0,0)');
+    ellipse(g, x, y, 2.2, 2.2, '#fff8d9');
+  }
+  path(g, [[32, 50], [36, 32, 64, 32, 68, 50]],
+    grad(g, 32, 30, 68, 52, [[0, '#fff2c9'], [0.6, '#e8b84e'], [1, '#9a741e']]), '#6e5412', 1.4);
+  glow(g, 50, 42, 13, 'rgba(255,240,190,0.95)', 'rgba(255,200,60,0)');
+  ellipse(g, 50, 42, 5, 5, '#fffbe8');
+  ellipse(g, 50, 70, 12, 5, 'rgba(255,230,150,0.9)');
+}
+
+function drawWalkerMech(g: Ctx): void {
+  // orange bipedal mech, top-down
+  mirrored(g, 50, () => {
+    // leg
+    path(g, [[58, 52], [78, 58], [84, 82], [74, 94], [62, 84], [56, 66]],
+      grad(g, 56, 52, 84, 94, [[0, '#d87e2e'], [1, '#7a3d0e']]), '#42200a', 1.5);
+    path(g, [[70, 88], [86, 88], [88, 97], [68, 97]], '#a85e1e', '#42200a', 1.3);
+    // arm cannon
+    path(g, [[60, 30], [80, 22], [88, 34], [72, 46], [60, 42]],
+      grad(g, 60, 22, 88, 46, [[0, '#e89a44'], [1, '#8a4a12']]), '#42200a', 1.5);
+    line(g, [[84, 28], [94, 22]], '#5e340c', 4);
+    glow(g, 76, 34, 7, 'rgba(255,190,90,0.9)', 'rgba(255,140,0,0)');
+    // shoulder
+    ellipse(g, 62, 32, 11, 11, grad(g, 52, 22, 72, 42, [[0, '#f2aa52'], [1, '#9a5416']]), '#42200a', 1.4);
+  });
+  // torso
+  path(g, [[50, 14], [62, 24, 64, 50, 58, 70], [54, 80, 46, 80, 42, 70],
+           [36, 50, 38, 24, 50, 14]],
+    grad(g, 36, 14, 64, 80, [[0, '#e89a44'], [0.55, '#b06a20'], [1, '#5e340c']]), '#42200a', 1.6);
+  line(g, [[42, 44], [58, 44]], 'rgba(66,32,10,0.7)', 1.6);
+  line(g, [[43, 60], [57, 60]], 'rgba(66,32,10,0.7)', 1.6);
+  glow(g, 50, 34, 13, 'rgba(255,200,90,0.95)', 'rgba(255,150,0,0)');
+  ellipse(g, 50, 34, 5.4, 5.4, '#fff0c9');
+  [52, 57, 62].forEach(y => line(g, [[44, y], [56, y]], 'rgba(66,32,10,0.75)', 1.8));
+  mirrored(g, 50, () => {
+    ellipse(g, 72, 72, 7, 8, grad(g, 66, 65, 78, 80, [[0, '#f2aa52'], [1, '#9a5416']]), '#42200a', 1.3);
+  });
+  ellipse(g, 50, 18, 6, 5, '#7a4a1a', '#42200a', 1.2);
+  ellipse(g, 47, 18, 1.8, 1.8, '#ffd98a');
+  ellipse(g, 53, 18, 1.8, 1.8, '#ffd98a');
+}
+
+// ---------- bosses (160x120) ----------
+function drawBomberBoss(g: Ctx): void {
+  // orange delta-wing bomber, nose down, glowing core
+  mirrored(g, 80, () => {
+    path(g, [[86, 34], [132, 16], [156, 34], [148, 58], [112, 62], [90, 54]],
+      grad(g, 86, 16, 156, 62, [[0, '#e88a34'], [0.6, '#b05e16'], [1, '#6e380a']]), '#3d1e04', 1.8);
+    line(g, [[94, 40], [142, 34]], 'rgba(61,30,4,0.65)', 2);
+    line(g, [[94, 52], [138, 52]], 'rgba(61,30,4,0.65)', 2);
+    // engine pods
+    [[108, 30], [130, 40]].forEach(p => {
+      path(g, [[p[0], p[1]], [p[0] + 13, p[1] + 4], [p[0] + 11, p[1] + 26], [p[0] + 2, p[1] + 26]],
+        grad(g, p[0], p[1], p[0] + 13, p[1] + 26, [[0, '#f2a44e'], [1, '#8a4a10']]), '#3d1e04', 1.4);
+      glow(g, p[0] + 6, p[1] + 28, 8, 'rgba(255,190,90,0.9)', 'rgba(255,140,0,0)');
+    });
+    // bomb racks
+    [100, 118, 136].forEach(x => {
+      ellipse(g, x, 66, 4.4, 6.4, '#5e340c', '#2c1802', 1.1);
+      glow(g, x, 72, 5, 'rgba(255,170,70,0.85)', 'rgba(255,120,0,0)');
+    });
+  });
+  path(g, [[80, 26], [94, 44, 96, 78, 88, 102], [84, 112, 76, 112, 72, 102],
+           [64, 78, 66, 44, 80, 26]],
+    grad(g, 64, 26, 96, 112, [[0, '#f2a44e'], [0.55, '#c06e1c'], [1, '#6e380a']]), '#3d1e04', 1.9);
+  line(g, [[80, 34], [80, 104]], 'rgba(255,235,200,0.45)', 2.2);
+  [56, 74, 92].forEach(y => line(g, [[70, y], [90, y]], 'rgba(61,30,4,0.6)', 1.8));
+  glow(g, 80, 66, 22, 'rgba(255,200,90,0.95)', 'rgba(255,150,0,0)');
+  ellipse(g, 80, 66, 9, 9, grad(g, 72, 58, 88, 74, [[0, '#fff6d9'], [1, '#e88a00']]), '#8a5200', 1.5);
+  path(g, [[80, 96], [86, 108], [80, 116], [74, 108]], '#ffd98a', '#8a5200', 1.2);
+}
+
+function drawCarrierBoss(g: Ctx): void {
+  // grey capital carrier, side view facing left, blue engine glow
+  glow(g, 148, 62, 26, 'rgba(110,210,255,0.85)', 'rgba(0,140,255,0)');
+  // hull
+  path(g, [[8, 66], [30, 52], [96, 46], [138, 52], [150, 62], [140, 76],
+           [84, 84], [30, 80], [12, 74]],
+    grad(g, 8, 46, 150, 84, [[0, '#c9ced6'], [0.55, '#7e868f'], [1, '#454c54']]), '#262b31', 1.9);
+  // deck stripe + panel lines
+  line(g, [[16, 66], [144, 64]], 'rgba(38,43,49,0.65)', 2);
+  line(g, [[24, 74], [128, 76]], 'rgba(255,255,255,0.35)', 1.6);
+  [44, 68, 92, 116].forEach(x => line(g, [[x, 52], [x - 3, 80]], 'rgba(38,43,49,0.5)', 1.5));
+  // superstructure tower
+  path(g, [[104, 48], [108, 30], [124, 26], [132, 36], [132, 50]],
+    grad(g, 104, 26, 132, 50, [[0, '#d6dbe2'], [1, '#6e767f']]), '#262b31', 1.6);
+  line(g, [[118, 26], [118, 12]], '#454c54', 2.6);
+  glow(g, 118, 11, 6, 'rgba(255,110,110,0.95)', 'rgba(255,0,60,0)');
+  ellipse(g, 118, 11, 2.2, 2.2, '#ffe2e2');
+  // bridge windows
+  [110, 117, 124].forEach(x => {
+    glow(g, x, 38, 5, 'rgba(140,220,255,0.9)', 'rgba(0,160,255,0)');
+    ellipse(g, x, 38, 2, 2.6, '#eaf8ff');
+  });
+  // bow turrets + lights
+  [[34, 52], [58, 50]].forEach(p => {
+    ellipse(g, p[0], p[1], 8, 5.5, '#98a1ab', '#262b31', 1.3);
+    line(g, [[p[0] - 4, p[1] - 2], [p[0] - 16, p[1] - 6]], '#454c54', 3);
+  });
+  [40, 64, 88, 112].forEach(x => {
+    glow(g, x, 70, 6, 'rgba(120,215,255,0.9)', 'rgba(0,150,255,0)');
+    ellipse(g, x, 70, 2.4, 2.4, '#eaf8ff');
+  });
+  // engine nozzles
+  [56, 68].forEach(y => {
+    path(g, [[142, y - 5], [154, y], [142, y + 5]], '#5e666f', '#262b31', 1.3);
+    glow(g, 156, y, 10, 'rgba(150,225,255,0.95)', 'rgba(0,150,255,0)');
+  });
+  glow(g, 14, 66, 10, 'rgba(140,220,255,0.9)', 'rgba(0,150,255,0)');
+}
+
+function drawTankBoss(g: Ctx): void {
+  // red twin-cannon super tank, top-down, cannons down
+  mirrored(g, 80, () => {
+    // tracks
+    path(g, [[104, 18], [132, 18], [138, 96], [130, 108], [106, 108], [100, 96]],
+      grad(g, 100, 18, 138, 108, [[0, '#5a3a34'], [1, '#2c1c18']]), '#180c0a', 1.8);
+    for (let y = 26; y < 104; y += 11) {
+      line(g, [[103, y], [135, y]], 'rgba(0,0,0,0.55)', 2.6);
+    }
+    // side armour
+    path(g, [[92, 30], [108, 24], [110, 84], [94, 92]],
+      grad(g, 92, 24, 110, 92, [[0, '#d84a3a'], [1, '#7e1c12']]), '#420c06', 1.6);
+    // cannon
+    path(g, [[96, 62], [96, 112], [106, 112], [106, 62]],
+      grad(g, 96, 62, 106, 112, [[0, '#8f959e'], [1, '#454c54']]), '#22262b', 1.5);
+    ellipse(g, 101, 112, 5.4, 3.4, '#14181c');
+    path(g, [[94, 56], [108, 56], [108, 68], [94, 68]], '#6e767f', '#22262b', 1.3);
+    glow(g, 101, 44, 9, 'rgba(255,190,90,0.9)', 'rgba(255,140,0,0)');
+    ellipse(g, 101, 44, 3.6, 3.6, '#fff0c9');
+  });
+  // hull
+  path(g, [[52, 22], [108, 22], [112, 84], [100, 100], [60, 100], [48, 84]],
+    grad(g, 48, 22, 112, 100, [[0, '#e85a44'], [0.55, '#b03020'], [1, '#64160c']]), '#420c06', 2);
+  line(g, [[56, 40], [104, 40]], 'rgba(66,12,6,0.6)', 2);
+  line(g, [[58, 84], [102, 84]], 'rgba(66,12,6,0.6)', 2);
+  // turret
+  ellipse(g, 80, 58, 27, 24, grad(g, 54, 36, 106, 82, [[0, '#f06a50'], [1, '#8a2012']]), '#420c06', 1.8);
+  ellipse(g, 80, 58, 18, 15.5, grad(g, 63, 44, 97, 73, [[0, '#d84a3a'], [1, '#6e180c']]), '#380a04', 1.4);
+  glow(g, 80, 58, 20, 'rgba(255,200,90,0.95)', 'rgba(255,150,0,0)');
+  ellipse(g, 80, 58, 8.4, 8.4, grad(g, 72, 50, 88, 66, [[0, '#fff6d9'], [1, '#e88a00']]), '#8a5200', 1.5);
+  [64, 96].forEach(x => {
+    glow(g, x, 30, 8, 'rgba(255,190,90,0.9)', 'rgba(255,140,0,0)');
+    ellipse(g, x, 30, 3.2, 3.2, '#fff0c9');
+  });
+  // twin cannons drawn over the hull, barrels pointing down
+  mirrored(g, 80, () => {
+    path(g, [[94, 66], [94, 114], [106, 114], [106, 66]],
+      grad(g, 94, 66, 106, 114, [[0, '#a9b0b9'], [0.5, '#6e767f'], [1, '#3a4047']]), '#1c2126', 1.6);
+    path(g, [[92, 60], [108, 60], [108, 74], [92, 74]], '#7e868f', '#22262b', 1.4);
+    ellipse(g, 100, 114, 6, 3.6, '#10141a');
+    line(g, [[100, 76], [100, 108]], 'rgba(255,255,255,0.4)', 2);
+  });
+}
+
+// ---------- backgrounds (512x512, tileable) ----------
+function rng(seed: number): () => number {
+  let s = seed;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+function drawFarmland(g: Ctx): void {
+  // aerial farmland: green field grid with roads and tree lines
+  const rand = rng(12345);
+  g.fillStyle = '#1e3618';
+  g.fillRect(0, 0, 512, 512);
+  const cell = 64;
+  const greens = ['#26471f', '#1f3d1b', '#2e5226', '#1c3817', '#355c2b', '#24431f', '#2b4c22'];
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      g.fillStyle = greens[Math.floor(rand() * greens.length)];
+      g.fillRect(x * cell + 1, y * cell + 1, cell - 2, cell - 2);
+      // crop rows
+      g.fillStyle = 'rgba(0,0,0,0.13)';
+      const horizontal = rand() < 0.5;
+      for (let i = 6; i < cell - 4; i += 7) {
+        if (horizontal) g.fillRect(x * cell + 2, y * cell + i, cell - 4, 2);
+        else g.fillRect(x * cell + i, y * cell + 2, 2, cell - 4);
+      }
+      // speckle
+      for (let i = 0; i < 26; i++) {
+        g.fillStyle = rand() < 0.5 ? 'rgba(255,255,220,0.05)' : 'rgba(0,0,0,0.16)';
+        g.fillRect(x * cell + rand() * cell, y * cell + rand() * cell, 2.4, 2.4);
+      }
+    }
+  }
+  // roads (diagonal, wraps for tiling)
+  g.strokeStyle = 'rgba(170,160,130,0.34)';
+  g.lineWidth = 5;
+  [-512, 0, 512].forEach(off => {
+    g.beginPath();
+    g.moveTo(off - 40, 552);
+    g.lineTo(off + 300, -40);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(off + 140, 552);
+    g.lineTo(off + 470, -40);
+    g.stroke();
+  });
+  // tree clusters along field edges
+  for (let i = 0; i < 240; i++) {
+    const x = Math.floor(rand() * 8) * cell + (rand() < 0.5 ? rand() * 8 : cell - rand() * 8);
+    const y = rand() * 512;
+    g.fillStyle = 'rgba(16,36,14,0.8)';
+    g.beginPath();
+    g.arc(x, y, 2.6 + rand() * 3.4, 0, Math.PI * 2);
+    g.fill();
+  }
+}
+
+function drawDesert(g: Ctx): void {
+  // brown rocky desert terrain with ridges and dry washes
+  const rand = rng(67890);
+  const base = g.createLinearGradient(0, 0, 512, 512);
+  base.addColorStop(0, '#8a5a34');
+  base.addColorStop(0.5, '#7a4c28');
+  base.addColorStop(1, '#8f6038');
+  g.fillStyle = base;
+  g.fillRect(0, 0, 512, 512);
+  // large soft tonal patches (drawn wrapped for tiling)
+  for (let i = 0; i < 46; i++) {
+    const x = rand() * 512, y = rand() * 512, r = 40 + rand() * 110;
+    const dark = rand() < 0.55;
+    [-512, 0, 512].forEach(dx => [-512, 0, 512].forEach(dy => {
+      const gr = g.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, r);
+      gr.addColorStop(0, dark ? 'rgba(70,40,18,0.34)' : 'rgba(196,140,84,0.30)');
+      gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr;
+      g.fillRect(x + dx - r, y + dy - r, r * 2, r * 2);
+    }));
+  }
+  // rocky speckle
+  for (let i = 0; i < 5200; i++) {
+    const x = rand() * 512, y = rand() * 512;
+    g.fillStyle = rand() < 0.5 ? 'rgba(52,30,14,0.5)' : 'rgba(214,164,104,0.45)';
+    g.fillRect(x, y, 1.8 + rand() * 2.6, 1.4 + rand() * 2);
+  }
+  // ridge lines
+  for (let i = 0; i < 26; i++) {
+    let x = rand() * 512, y = rand() * 512;
+    g.strokeStyle = 'rgba(58,34,16,0.55)';
+    g.lineWidth = 2.2;
+    g.beginPath();
+    g.moveTo(x, y);
+    for (let s = 0; s < 7; s++) {
+      x += (rand() - 0.3) * 56;
+      y += (rand() - 0.5) * 44;
+      g.lineTo(x, y);
+    }
+    g.stroke();
+    g.strokeStyle = 'rgba(226,178,118,0.4)';
+    g.lineWidth = 1.2;
+    g.stroke();
+  }
+  // dry washes
+  g.strokeStyle = 'rgba(216,172,112,0.30)';
+  g.lineWidth = 3;
+  [-512, 0, 512].forEach(off => {
+    g.beginPath();
+    g.moveTo(off + 60, 532);
+    g.bezierCurveTo(off + 180, 380, off + 120, 220, off + 280, -20);
+    g.stroke();
+  });
+}
+
+function drawOcean(g: Ctx): void {
+  // deep blue ocean with wave speckles
+  const rand = rng(24680);
+  const base = g.createLinearGradient(0, 0, 0, 512);
+  base.addColorStop(0, '#16265c');
+  base.addColorStop(0.55, '#101e4c');
+  base.addColorStop(1, '#0c183e');
+  g.fillStyle = base;
+  g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 34; i++) {
+    const x = rand() * 512, y = rand() * 512, r = 50 + rand() * 130;
+    [-512, 0, 512].forEach(dx => [-512, 0, 512].forEach(dy => {
+      const gr = g.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, r);
+      gr.addColorStop(0, rand() < 0.5 ? 'rgba(40,70,150,0.28)' : 'rgba(6,12,36,0.3)');
+      gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr;
+      g.fillRect(x + dx - r, y + dy - r, r * 2, r * 2);
+    }));
+  }
+  // wave glints: short diagonal strokes
+  for (let i = 0; i < 1500; i++) {
+    const x = rand() * 512, y = rand() * 512;
+    const len = 3 + rand() * 7;
+    g.strokeStyle = `rgba(170,205,255,${0.10 + rand() * 0.30})`;
+    g.lineWidth = 1.1;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + len * 0.55, y + len);
+    g.stroke();
+  }
+}
+
+// ---------- registry ----------
+const F = (hull: [string, string, string], wing: [string, string], edge: string,
+           canopy: string, accent: string, glowColor: string, glowFade: string,
+           wingShape: FighterStyle['wingShape'], extra?: Partial<FighterStyle>): FighterStyle =>
+  ({ hull, wing, edge, canopy, accent, glowColor, glowFade, wingShape, ...extra });
+
+const PAINTERS: Record<string, { w: number; h: number; dw: number; dh: number; paint: Painter }> = {
+  // player: red fighter, nose up
+  'player/ship.png': { w: 256, h: 256, dw: 100, dh: 100, paint: (g) => drawFighter(g,
+    F(['#f26a5e', '#c22418', '#6e0e08'], ['#d83a2a', '#7e140c'], '#420804', '#ffd9c9',
+      '#ffb03a', 'rgba(255,170,90,0.95)', 'rgba(255,110,0,0)', 'swept', { fins: true })) },
+
+  'enemies/dive_scout.png': { w: 256, h: 256, dw: 100, dh: 100, paint: fighterDown(
+    F(['#f2f6fa', '#aebccb', '#5e6e80'], ['#dfe9f2', '#7e94a9'], '#2e3d4c', '#3aa8e8',
+      '#2e9ae8', 'rgba(120,215,255,0.95)', 'rgba(0,150,255,0)', 'swept', { pods: true })) },
+  'enemies/interceptor.png': { w: 256, h: 256, dw: 100, dh: 100, paint: fighterDown(
+    F(['#f2a45e', '#c86a24', '#6e380c'], ['#e88a3a', '#8a4a12'], '#422206', '#ffe0b8',
+      '#ffd98a', 'rgba(255,190,90,0.95)', 'rgba(255,140,0,0)', 'delta')) },
+  'enemies/heavy_fighter.png': { w: 256, h: 256, dw: 100, dh: 100, paint: fighterDown(
+    F(['#f26ae0', '#c224b0', '#6e0e62'], ['#d83ac4', '#7e1470'], '#420838', '#ffe0fa',
+      '#ff9af2', 'rgba(255,140,245,0.95)', 'rgba(255,0,220,0)', 'broad', { pods: true })) },
+  'enemies/elite_interceptor.png': { w: 256, h: 256, dw: 100, dh: 100, paint: fighterDown(
+    F(['#ffe98a', '#e8b81e', '#8a6206'], ['#f7d94e', '#a87e0e'], '#544006', '#fff6c9',
+      '#fff0a8', 'rgba(255,230,130,0.95)', 'rgba(255,200,0,0)', 'prong')) },
+  'enemies/laser_destroyer.png': { w: 256, h: 256, dw: 100, dh: 100, paint: fighterDown(
+    F(['#f7f2e8', '#c9bda6', '#6e6250'], ['#e8dcc4', '#8a7a5c'], '#3d3628', '#e8384e',
+      '#e8a81e', 'rgba(255,170,90,0.95)', 'rgba(255,120,0,0)', 'broad', { pods: true, fins: true })) },
+  'enemies/laser_fighter.png': { w: 256, h: 256, dw: 100, dh: 100, paint: fighterDown(
+    F(['#eef0f7', '#a9aec9', '#565e80'], ['#d9dcf2', '#767ea9'], '#2c3050', '#b45ef2',
+      '#c98aff', 'rgba(210,150,255,0.95)', 'rgba(160,60,255,0)', 'swept', { fins: true })) },
+  'enemies/missile_fighter.png': { w: 256, h: 256, dw: 100, dh: 100, paint: fighterDown(
+    F(['#f2c45e', '#c88a1e', '#6e4a06'], ['#e8aa34', '#8a620e'], '#423006', '#fff0c9',
+      '#ffe98a', 'rgba(255,210,110,0.95)', 'rgba(255,170,0,0)', 'bat', { fins: true })) },
+  'enemies/drone_carrier.png': { w: 256, h: 256, dw: 100, dh: 100, paint: fighterDown(
+    F(['#7ae8ff', '#1e9ad8', '#0a4a70'], ['#4ecdf2', '#126e9a'], '#06304a', '#eafcff',
+      '#a8f2ff', 'rgba(140,235,255,0.95)', 'rgba(0,190,255,0)', 'broad', { pods: true })) },
+  'enemies/missile_cruiser.png': { w: 256, h: 256, dw: 100, dh: 100, paint: fighterDown(
+    F(['#f2b45e', '#c87e24', '#6e420c'], ['#e89a3a', '#8a5412'], '#422806', '#2e9ae8',
+      '#3aa8e8', 'rgba(120,215,255,0.95)', 'rgba(0,150,255,0)', 'bat', { pods: true })) },
+
+  'enemies/aa_turret.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawAaTurret },
+  'enemies/alien_core.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawAlienCore },
+  'enemies/artillery_carrier.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawArtilleryCarrier },
+  'enemies/bullet_tower.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawBulletTower },
+  'enemies/fairy.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawFairy },
+  'enemies/laser_tower.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawLaserTower },
+  'enemies/missile_silo.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawMissileSilo },
+  'enemies/missile_truck.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawMissileTruck },
+  'enemies/parasite_tank.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawParasiteTank },
+  'enemies/scout_drone.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawScoutDrone },
+  'enemies/serpent_drone.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawSerpentDrone },
+  'enemies/ufo.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawUfo },
+  'enemies/walker_mech.png': { w: 256, h: 256, dw: 100, dh: 100, paint: drawWalkerMech },
+
+  'bosses/bomber_boss.png': { w: 512, h: 384, dw: 160, dh: 120, paint: drawBomberBoss },
+  'bosses/carrier_boss.png': { w: 512, h: 384, dw: 160, dh: 120, paint: drawCarrierBoss },
+  'bosses/tank_boss.png': { w: 512, h: 384, dw: 160, dh: 120, paint: drawTankBoss },
+
+  'bg/bg1.png': { w: 512, h: 512, dw: 512, dh: 512, paint: drawFarmland },
+  'bg/bg2.png': { w: 512, h: 512, dw: 512, dh: 512, paint: drawDesert },
+  'bg/bg3.png': { w: 512, h: 512, dw: 512, dh: 512, paint: drawOcean },
+};
+
+/** All sprite keys, same paths the PNG files used to have. */
+export const SPRITE_KEYS = Object.keys(PAINTERS);
+
+/** Paint one sprite to a fresh canvas, or null if the key is unknown. */
+export function paintSprite(key: string): HTMLCanvasElement | null {
+  const entry = PAINTERS[key];
+  if (!entry) return null;
+  return makeCanvas(entry.w, entry.h, entry.dw, entry.dh, entry.paint);
+}
