@@ -324,56 +324,8 @@ export class Level {
       this.missileManager.getActiveMissiles()
     );
 
-    // Player hit — side effects only when the hit actually lands (not
-    // while invincible, where this used to re-trigger every frame).
-    if (result.playerHit || result.playerEnemyCollision !== null) {
-      if (player.hit()) {
-        this.particles.emit('explosion', player.position.x, 0.5, player.position.z);
-        this.gameScene.spawnExplosionLight(player.position.clone(), 0xff4400, 4);
-        weaponFactory.resetLevel();
-        this.medalSystem.breakChain();
-        if (this.audio) {
-          this.audio.playSfx('hit', { x: player.position.x, z: player.position.z });
-        }
-
-        // Remove the enemy bullet that hit, so it can't hit again.
-        for (const bullet of this.bulletManager.getActiveEnemyBullets()) {
-          const dx = bullet.position.x - player.position.x;
-          const dz = bullet.position.z - player.position.z;
-          if (dx * dx + dz * dz < 0.2 * 0.2) {
-            this.bulletManager.releaseBullet(bullet);
-            break;
-          }
-        }
-        // Remove a missile that hit, likewise.
-        for (const missile of this.missileManager.getActiveMissiles()) {
-          if (!missile.active) continue;
-          const dx = missile.position.x - player.position.x;
-          const dz = missile.position.z - player.position.z;
-          if (dx * dx + dz * dz < (Player.BODY_RADIUS + 0.25) ** 2) {
-            this.particles.emitExplosion('tiny', missile.position.x, 0.5, missile.position.z);
-            this.missileManager.releaseMissile(missile);
-            break;
-          }
-        }
-        // Ramming destroys the enemy too (no score/drop for a ram);
-        // ramming the boss damages it.
-        if (result.playerEnemyCollision !== null) {
-          const idx = result.playerEnemyCollision;
-          if (idx === this.enemies.length && this.currentBoss?.alive) {
-            if (this.currentBoss.takeDamage(100)) this.onBossKilled(player);
-          } else {
-            const enemy = this.enemies[idx];
-            if (enemy?.alive) {
-              enemy.alive = false;
-              enemy.mesh.visible = false;
-              this.particles.emitExplosion('small', enemy.position.x, 0.5, enemy.position.z);
-            }
-          }
-        }
-      }
-    }
-
+    // Settle the player's bullet hits first, then the player's own
+    // damage — neither suppresses the other.
     // Bullet hits on enemies
     for (const hit of result.bulletHits) {
       const enemyIdx = hit.enemyIndex;
@@ -422,6 +374,46 @@ export class Level {
           this.audio.playSfx('explosion_small', { x: hit.missile.position.x, z: hit.missile.position.z });
         }
         this.missileManager.releaseMissile(hit.missile);
+      }
+    }
+
+    // Player hit — side effects only when the hit actually lands (not
+    // while invincible, where this used to re-trigger every frame).
+    if (result.playerHit || result.playerEnemyCollision !== null) {
+      if (player.hit()) {
+        this.particles.emit('explosion', player.position.x, 0.5, player.position.z);
+        this.gameScene.spawnExplosionLight(player.position.clone(), 0xff4400, 4);
+        weaponFactory.resetLevel();
+        this.medalSystem.breakChain();
+        if (this.audio) {
+          this.audio.playSfx('hit', { x: player.position.x, z: player.position.z });
+        }
+
+        // Remove the exact bullet/missile that hit, so it can't hit
+        // again. (With swept collision it may already be past the
+        // player, so searching by proximity would miss it.)
+        if (result.playerHitBullet) {
+          this.bulletManager.releaseBullet(result.playerHitBullet);
+        }
+        if (result.playerHitMissile) {
+          this.particles.emitExplosion('tiny', result.playerHitMissile.position.x, 0.5, result.playerHitMissile.position.z);
+          this.missileManager.releaseMissile(result.playerHitMissile);
+        }
+        // Ramming destroys the enemy too (no score/drop for a ram);
+        // ramming the boss damages it.
+        if (result.playerEnemyCollision !== null) {
+          const idx = result.playerEnemyCollision;
+          if (idx === this.enemies.length && this.currentBoss?.alive) {
+            if (this.currentBoss.takeDamage(100)) this.onBossKilled(player);
+          } else {
+            const enemy = this.enemies[idx];
+            if (enemy?.alive) {
+              enemy.alive = false;
+              enemy.mesh.visible = false;
+              this.particles.emitExplosion('small', enemy.position.x, 0.5, enemy.position.z);
+            }
+          }
+        }
       }
     }
 

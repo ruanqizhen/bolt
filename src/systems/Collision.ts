@@ -4,119 +4,20 @@ import { Player } from '../game/Player';
 import { EnemyMissile } from '../game/EnemyMissile';
 
 /**
- * Simple Quadtree node for spatial partitioning.
- */
-interface QuadBounds {
-  x: number;
-  z: number;
-  halfW: number;
-  halfH: number;
-}
-
-interface QuadItem {
-  position: THREE.Vector3;
-  radius: number;
-  data: any;
-}
-
-class QuadTree {
-  private items: QuadItem[] = [];
-  private children: QuadTree[] | null = null;
-  private static readonly MAX_ITEMS = 8;
-  private static readonly MAX_DEPTH = 5;
-
-  constructor(private bounds: QuadBounds, private depth = 0) {}
-
-  clear(): void {
-    this.items.length = 0;
-    this.children = null;
-  }
-
-  insert(item: QuadItem): void {
-    if (!this.contains(item.position)) return;
-
-    if (this.children) {
-      for (const child of this.children) {
-        child.insert(item);
-      }
-      return;
-    }
-
-    this.items.push(item);
-
-    if (this.items.length > QuadTree.MAX_ITEMS && this.depth < QuadTree.MAX_DEPTH) {
-      this.subdivide();
-    }
-  }
-
-  query(pos: THREE.Vector3, radius: number, results: QuadItem[]): void {
-    if (!this.intersectsCircle(pos, radius)) return;
-
-    for (const item of this.items) {
-      const dx = item.position.x - pos.x;
-      const dz = item.position.z - pos.z;
-      const dist = Math.sqrt(dx * dx + dz * dz);
-      if (dist < radius + item.radius) {
-        results.push(item);
-      }
-    }
-
-    if (this.children) {
-      for (const child of this.children) {
-        child.query(pos, radius, results);
-      }
-    }
-  }
-
-  private contains(pos: THREE.Vector3): boolean {
-    return (
-      pos.x >= this.bounds.x - this.bounds.halfW &&
-      pos.x <= this.bounds.x + this.bounds.halfW &&
-      pos.z >= this.bounds.z - this.bounds.halfH &&
-      pos.z <= this.bounds.z + this.bounds.halfH
-    );
-  }
-
-  private intersectsCircle(pos: THREE.Vector3, radius: number): boolean {
-    const closestX = Math.max(this.bounds.x - this.bounds.halfW, Math.min(pos.x, this.bounds.x + this.bounds.halfW));
-    const closestZ = Math.max(this.bounds.z - this.bounds.halfH, Math.min(pos.z, this.bounds.z + this.bounds.halfH));
-    const dx = pos.x - closestX;
-    const dz = pos.z - closestZ;
-    return dx * dx + dz * dz <= radius * radius;
-  }
-
-  private subdivide(): void {
-    const { x, z, halfW, halfH } = this.bounds;
-    const qw = halfW / 2;
-    const qh = halfH / 2;
-
-    this.children = [
-      new QuadTree({ x: x - qw, z: z - qh, halfW: qw, halfH: qh }, this.depth + 1),
-      new QuadTree({ x: x + qw, z: z - qh, halfW: qw, halfH: qh }, this.depth + 1),
-      new QuadTree({ x: x - qw, z: z + qh, halfW: qw, halfH: qh }, this.depth + 1),
-      new QuadTree({ x: x + qw, z: z + qh, halfW: qw, halfH: qh }, this.depth + 1),
-    ];
-
-    for (const item of this.items) {
-      for (const child of this.children) {
-        child.insert(item);
-      }
-    }
-    this.items.length = 0;
-  }
-}
-
-/**
  * CollisionResult — What happened in a collision.
  */
 export interface CollisionResult {
-  /** Player was hit by an enemy bullet */
+  /** Player was hit by an enemy bullet or missile */
   playerHit: boolean;
-  /** Bullets that hit enemies */
+  /** The enemy bullet that hit the player, if any (so it can be removed) */
+  playerHitBullet: BulletData | null;
+  /** The missile that hit the player, if any (so it can be removed) */
+  playerHitMissile: EnemyMissile | null;
+  /** Bullets that hit enemies (at most one hit per bullet) */
   bulletHits: Array<{ bullet: BulletData; enemyIndex: number }>;
   /** Player collided with an enemy body */
   playerEnemyCollision: number | null;
-  /** Bullets that hit missiles */
+  /** Bullets that hit missiles (at most one hit per bullet) */
   missileHits: Array<{ bullet: BulletData; missile: EnemyMissile }>;
 }
 
@@ -132,18 +33,72 @@ export interface EnemyHitbox {
 }
 
 /**
- * CollisionSystem — Handles all collision detection.
- * Uses sphere-sphere for player checks, Quadtree for bullet-vs-enemy.
+ * Swept segment-vs-circle test in the XZ plane.
+ * Returns the segment parameter t in [0, 1] of the point closest to the
+ * circle centre if that point is within `radius` of the centre, else -1.
+ * Using the whole segment (previous position → current position) instead
+ * of just the endpoint stops fast bullets tunnelling through targets at
+ * low frame rates.
  */
-export class CollisionSystem {
-  private quadTree: QuadTree;
-
-  constructor() {
-    this.quadTree = new QuadTree({ x: 0, z: 0, halfW: 50, halfH: 50 });
+function segmentCircleT(
+  ax: number, az: number,
+  bx: number, bz: number,
+  cx: number, cz: number,
+  radius: number
+): number {
+  // Broad phase: reject if the circle centre is outside the segment's
+  // bounding box expanded by the radius.
+  if (
+    cx < Math.min(ax, bx) - radius || cx > Math.max(ax, bx) + radius ||
+    cz < Math.min(az, bz) - radius || cz > Math.max(az, bz) + radius
+  ) {
+    return -1;
   }
 
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  let t = 0;
+  if (lenSq > 0) {
+    t = ((cx - ax) * dx + (cz - az) * dz) / lenSq;
+    t = Math.max(0, Math.min(1, t));
+  }
+  const px = ax + dx * t - cx;
+  const pz = az + dz * t - cz;
+  return px * px + pz * pz < radius * radius ? t : -1;
+}
+
+/**
+ * CollisionSystem — Handles all collision detection.
+ *
+ * Plain nested loops with a bounding-box broad phase. There are at most
+ * ~50 enemies plus 50 missiles, so a spatial index (the old quadtree)
+ * cost more than it saved — and it silently missed large-radius targets
+ * whose centre sat in a neighbouring quadrant, letting bullets pass
+ * through the edge of a boss. All bullet tests are swept
+ * (segment vs circle) so nothing tunnels at low frame rates, and each
+ * player bullet registers at most one hit: the first target along its
+ * path.
+ */
+export class CollisionSystem {
+  /** Radius added to a target's radius for player bullets. */
+  private static readonly BULLET_RADIUS = 0.3;
+  /** Radius of an enemy bullet against the player's hitbox. */
+  private static readonly ENEMY_BULLET_RADIUS = 0.1;
+  /** Radius of a missile against the player's body. */
+  private static readonly MISSILE_RADIUS = 0.25;
+  /** Radius of a missile as a target for player bullets. */
+  private static readonly MISSILE_TARGET_RADIUS = 0.3;
+
+  // Scratch lists of collidable targets, rebuilt each check() without
+  // allocating.
+  private enemyScratch: number[] = [];
+  private missileScratch: EnemyMissile[] = [];
+
   /**
-   * Run all collision checks for one frame.
+   * Run all collision checks for one frame. Everything is settled in one
+   * pass: the player being hit never suppresses bullet hits (or vice
+   * versa).
    */
   check(
     player: Player,
@@ -154,6 +109,8 @@ export class CollisionSystem {
   ): CollisionResult {
     const result: CollisionResult = {
       playerHit: false,
+      playerHitBullet: null,
+      playerHitMissile: null,
       bulletHits: [],
       playerEnemyCollision: null,
       missileHits: [],
@@ -161,95 +118,121 @@ export class CollisionSystem {
 
     if (!player.isAlive) return result;
 
-    // 1a. Player vs enemy bullets (sphere collision, hitbox radius = 0.1)
-    if (!player.isInvincible) {
-      for (const bullet of enemyBullets) {
-        const dx = bullet.position.x - player.position.x;
-        const dz = bullet.position.z - player.position.z;
-        const dist = Math.sqrt(dx * dx + dz * dz);
-        if (dist < Player.HITBOX_RADIUS + 0.1) {
-          result.playerHit = true;
-          break;
-        }
-      }
-      
-      if (result.playerHit) return result;
-
-      // 1b. Player vs enemy missiles (radius = 0.25)
-      for (const missile of missiles) {
-        if (!missile.active) continue;
-        const dx = missile.position.x - player.position.x;
-        const dz = missile.position.z - player.position.z;
-        const dist = Math.sqrt(dx * dx + dz * dz);
-        if (dist < Player.BODY_RADIUS + 0.25) {
-          result.playerHit = true;
-          break;
-        }
-      }
-    }
-
-    // 2. Player vs enemy bodies (body radius = 1.2)
-    if (!player.isInvincible && !result.playerHit) {
-      for (let i = 0; i < enemies.length; i++) {
-        const enemy = enemies[i];
-        if (!enemy.alive || enemy.inView === false) continue;
-        const dx = enemy.position.x - player.position.x;
-        const dz = enemy.position.z - player.position.z;
-        const dist = Math.sqrt(dx * dx + dz * dz);
-        if (dist < Player.BODY_RADIUS + enemy.radius) {
-          result.playerEnemyCollision = i;
-          break;
-        }
-      }
-    }
-
-    // 3. Player bullets vs [enemies + missiles] (Quadtree)
-    this.quadTree.clear();
-
-    // Insert enemies into quadtree (only those in view)
+    // Collidable targets: live, in-view enemies and active missiles.
+    // (Missiles that expired or were shot down stay in the pool's active
+    // list until reclaimed, with active=false.)
+    this.enemyScratch.length = 0;
     for (let i = 0; i < enemies.length; i++) {
       const enemy = enemies[i];
-      if (!enemy.alive || enemy.inView === false) continue;
-      this.quadTree.insert({
-        position: enemy.position,
-        radius: enemy.radius,
-        data: i,
-      });
+      if (enemy.alive && enemy.inView !== false) this.enemyScratch.push(i);
     }
-
-    // Insert missiles into quadtree
+    this.missileScratch.length = 0;
     for (const missile of missiles) {
-      if (!missile.active) continue;
-      this.quadTree.insert({
-        position: missile.position,
-        radius: 0.3,
-        data: missile,
-      });
+      if (missile.active) this.missileScratch.push(missile);
     }
 
-    // Query for each player bullet and deduplicate hits
-    const queryResults: QuadItem[] = [];
-    const hitSet = new Set<string>(); // Track unique bullet-target hits
-
+    // 1. Player bullets vs enemies + missiles. Each bullet hits at most
+    //    one target — the first one along its swept path.
     for (const bullet of playerBullets) {
-      queryResults.length = 0;
-      this.quadTree.query(bullet.position, 0.3, queryResults);
-      for (const hit of queryResults) {
-        // Create unique key for bullet-target pair to prevent duplicate hits
-        const hitKey = `${bullet.position.x.toFixed(2)},${bullet.position.z.toFixed(2)}-${hit.data.id || hit.data}`;
-        if (!hitSet.has(hitKey)) {
-          hitSet.add(hitKey);
-          
-          if (typeof hit.data === 'number') {
-            result.bulletHits.push({
-              bullet,
-              enemyIndex: hit.data,
-            });
-          } else {
-            result.missileHits.push({
-              bullet,
-              missile: hit.data as EnemyMissile,
-            });
+      if (!bullet.active) continue;
+      const ax = bullet.prevPosition.x;
+      const az = bullet.prevPosition.z;
+      const bx = bullet.position.x;
+      const bz = bullet.position.z;
+
+      let bestT = Infinity;
+      let bestEnemy = -1;
+      let bestMissile: EnemyMissile | null = null;
+
+      for (const i of this.enemyScratch) {
+        const enemy = enemies[i];
+        const t = segmentCircleT(
+          ax, az, bx, bz,
+          enemy.position.x, enemy.position.z,
+          enemy.radius + CollisionSystem.BULLET_RADIUS
+        );
+        if (t >= 0 && t < bestT) {
+          bestT = t;
+          bestEnemy = i;
+          bestMissile = null;
+          if (t === 0) break;
+        }
+      }
+
+      if (bestT > 0) {
+        for (const missile of this.missileScratch) {
+          const t = segmentCircleT(
+            ax, az, bx, bz,
+            missile.position.x, missile.position.z,
+            CollisionSystem.MISSILE_TARGET_RADIUS + CollisionSystem.BULLET_RADIUS
+          );
+          if (t >= 0 && t < bestT) {
+            bestT = t;
+            bestMissile = missile;
+            bestEnemy = -1;
+            if (t === 0) break;
+          }
+        }
+      }
+
+      if (bestEnemy >= 0) {
+        result.bulletHits.push({ bullet, enemyIndex: bestEnemy });
+      } else if (bestMissile) {
+        result.missileHits.push({ bullet, missile: bestMissile });
+      }
+    }
+
+    if (!player.isInvincible) {
+      const px = player.position.x;
+      const pz = player.position.z;
+
+      // 2a. Enemy bullets vs player hitbox (swept: an enemy bullet can
+      //     step further than the 0.2 hit diameter in one frame).
+      for (const bullet of enemyBullets) {
+        if (!bullet.active) continue;
+        const t = segmentCircleT(
+          bullet.prevPosition.x, bullet.prevPosition.z,
+          bullet.position.x, bullet.position.z,
+          px, pz,
+          Player.HITBOX_RADIUS + CollisionSystem.ENEMY_BULLET_RADIUS
+        );
+        if (t >= 0) {
+          result.playerHit = true;
+          result.playerHitBullet = bullet;
+          break;
+        }
+      }
+
+      // 2b. Missiles vs player body (swept along the missile's path).
+      if (!result.playerHit) {
+        for (const missile of this.missileScratch) {
+          const t = segmentCircleT(
+            missile.prevPosition.x, missile.prevPosition.z,
+            missile.position.x, missile.position.z,
+            px, pz,
+            Player.BODY_RADIUS + CollisionSystem.MISSILE_RADIUS
+          );
+          if (t >= 0) {
+            result.playerHit = true;
+            result.playerHitMissile = missile;
+            break;
+          }
+        }
+      }
+
+      // 3. Player vs enemy bodies. Relative motion is slow, so a plain
+      //    circle test is enough. Skipped while invincible (the player
+      //    can pass through enemies during respawn grace) and when a
+      //    bullet/missile already landed the hit this frame.
+      if (!result.playerHit) {
+        for (const i of this.enemyScratch) {
+          const enemy = enemies[i];
+          const dx = enemy.position.x - px;
+          const dz = enemy.position.z - pz;
+          const r = Player.BODY_RADIUS + enemy.radius;
+          if (dx * dx + dz * dz < r * r) {
+            result.playerEnemyCollision = i;
+            break;
           }
         }
       }
