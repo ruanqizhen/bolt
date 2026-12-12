@@ -74,7 +74,7 @@ export class Enemy {
     const geom = new THREE.PlaneGeometry(config.size * 1.6 * sizeMultiplier, config.size * 1.6 * sizeMultiplier);
     const mat = new THREE.MeshBasicMaterial({
       map: tm.getEnemy(config.id),
-      color: new THREE.Color(2.8, 2.8, 2.8), // Boost base texture brightness (No bloom, just brighter image)
+      color: new THREE.Color(1.8, 1.8, 1.8), // Boost base texture brightness (matches reset/flash-restore)
       transparent: true,
       alphaTest: 0.1,
       side: THREE.DoubleSide,
@@ -91,7 +91,7 @@ export class Enemy {
       config.size * 1.6 * sizeMultiplier * glowScale
     );
     const color = parseInt(config.color.replace('0x', ''), 16);
-    const hdrColor = new THREE.Color(color).multiplyScalar(1.2); // Reduced bloom intensity
+    const hdrColor = new THREE.Color(color).multiplyScalar(1.5); // Matches reset()
     const glowMat = new THREE.MeshBasicMaterial({
       map: tm.getEnemy(config.id),
       color: hdrColor,
@@ -135,6 +135,12 @@ export class Enemy {
   tryFire(targetPos: THREE.Vector3, bulletManager: BulletManager, missileManager: MissileManager, deltaTime: number, difficultySpeedMult = 1.0): void {
     if (this.config.attack.type === 'none') return;
 
+    // Rotating attacks spin continuously at rotSpeed (deg/s), not just on
+    // the frame a volley is fired.
+    if (this.config.attack.type === 'rotating') {
+      this.rotAngle += THREE.MathUtils.degToRad(this.config.attack.rotSpeed || 20) * deltaTime;
+    }
+
     // Always update fire timer even if off-screen to pre-warm weapons
     this.fireTimer -= deltaTime;
 
@@ -160,7 +166,11 @@ export class Enemy {
         }
         break;
 
-      case 'burst':
+      case 'burst': {
+        // Copy the direction now: `dir` is a shared temp vector that other
+        // enemies overwrite before the delayed shots fire.
+        const dirX = dir.x;
+        const dirZ = dir.z;
         for (let i = 0; i < atk.bullets; i++) {
           const delay = i * 0.08;
           const bSpeed = spd * (1 - i * 0.05);
@@ -168,11 +178,12 @@ export class Enemy {
             if (!this.alive) return;
             bulletManager.spawnEnemyBullet(
               this.position.x, this.position.z,
-              dir.x * bSpeed, dir.z * bSpeed
+              dirX * bSpeed, dirZ * bSpeed
             );
           });
         }
         break;
+      }
 
       case 'fan': {
         const halfAngle = THREE.MathUtils.degToRad((atk.angle || 30) / 2);
@@ -206,7 +217,6 @@ export class Enemy {
         break;
 
       case 'rotating':
-        this.rotAngle += (atk.rotSpeed || 20) * deltaTime;
         for (let i = 0; i < atk.bullets; i++) {
           const angle = this.rotAngle + (Math.PI * 2 * i) / atk.bullets;
           bulletManager.spawnEnemyBullet(
@@ -270,6 +280,7 @@ export class Enemy {
    * Take damage, returns true if killed.
    */
   takeDamage(amount: number): boolean {
+    if (!this.alive) return false;
     this.hp -= amount;
     // Trigger hit flash — set timer and turn mesh white
     this.hitFlashTimer = 0.12;
@@ -312,12 +323,18 @@ export class Enemy {
   /**
    * Roll for drops. Returns 'powerup' | 'bomb' | 'medal' | null.
    */
-  rollDrop(): 'powerup' | 'bomb' | 'medal' | null {
-    const roll = Math.random();
+  rollDrop(): 'powerup' | 'bomb' | 'medal' | 'oneup' | null {
+    // Independent rolls, medal first: config values are then (close to)
+    // real probabilities, and medal=1.0 (UFO) really always drops a medal.
+    // The old cumulative roll made later entries rarer than configured
+    // whenever the three values summed past 1.
     const { powerup, bomb, medal } = this.config.drop;
-    if (roll < powerup) return 'powerup';
-    if (roll < powerup + bomb) return 'bomb';
-    if (roll < powerup + bomb + medal) return 'medal';
+    if (Math.random() < medal) return 'medal';
+    if (Math.random() < powerup) return 'powerup';
+    if (Math.random() < bomb) return 'bomb';
+    // Rare 1UP (help screen promises it); ~1.5% of kills that dropped
+    // nothing else.
+    if (Math.random() < 0.015) return 'oneup';
     return null;
   }
 
@@ -356,7 +373,12 @@ export class Enemy {
   }
 
   dispose(): void {
-    this.mesh.geometry.dispose();
-    (this.mesh.material as THREE.Material).dispose();
+    // Traverse so the glow child mesh is disposed too.
+    this.mesh.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        if (child.material instanceof THREE.Material) child.material.dispose();
+      }
+    });
   }
 }

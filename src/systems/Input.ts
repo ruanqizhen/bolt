@@ -21,11 +21,11 @@ export class Input {
   private mousePos = { x: 0, y: 0 };
   private mouseDragStart: { x: number; y: number } | null = null;
 
-  // Touch state
+  // Touch state (tracks one primary touch; extra fingers don't hijack it)
   private touchActive = false;
+  private primaryTouchId: number | null = null;
   private touchPos = { x: 0, y: 0 };
   private touchStartPos = { x: 0, y: 0 };
-  private lastTapTime = 0;
 
   // Bomb flag (consumed on read)
   private bombTriggered = false;
@@ -39,6 +39,9 @@ export class Input {
   private boundTouchStart: (e: TouchEvent) => void;
   private boundTouchMove: (e: TouchEvent) => void;
   private boundTouchEnd: (e: TouchEvent) => void;
+  private boundReset: () => void;
+  private boundVisibility: () => void;
+  private boundContextMenu: (e: Event) => void;
 
   constructor() {
     // Bind event handlers for proper removal
@@ -50,6 +53,11 @@ export class Input {
     this.boundTouchStart = this.onTouchStart.bind(this);
     this.boundTouchMove = this.onTouchMove.bind(this);
     this.boundTouchEnd = this.onTouchEnd.bind(this);
+    this.boundReset = this.resetState.bind(this);
+    this.boundVisibility = () => {
+      if (document.hidden) this.resetState();
+    };
+    this.boundContextMenu = (e: Event) => e.preventDefault();
 
     // Keyboard
     window.addEventListener('keydown', this.boundKeyDown);
@@ -59,12 +67,28 @@ export class Input {
     window.addEventListener('mousedown', this.boundMouseDown);
     window.addEventListener('mouseup', this.boundMouseUp);
     window.addEventListener('mousemove', this.boundMouseMove);
-    window.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('contextmenu', this.boundContextMenu);
 
     // Touch
     window.addEventListener('touchstart', this.boundTouchStart, { passive: false });
     window.addEventListener('touchmove', this.boundTouchMove, { passive: false });
     window.addEventListener('touchend', this.boundTouchEnd, { passive: false });
+    window.addEventListener('touchcancel', this.boundTouchEnd, { passive: false });
+
+    // Losing focus must not leave keys/buttons stuck down
+    window.addEventListener('blur', this.boundReset);
+    document.addEventListener('visibilitychange', this.boundVisibility);
+  }
+
+  /** Clear all held keys/buttons/touches (focus loss, pause, etc.). */
+  resetState(): void {
+    this.keys.clear();
+    this.mouseDown = false;
+    this.mouseRight = false;
+    this.mouseDragStart = null;
+    this.touchActive = false;
+    this.primaryTouchId = null;
+    this.bombTriggered = false;
   }
 
   /**
@@ -90,8 +114,9 @@ export class Input {
     const slow = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
     const shoot = this.keys.has('KeyJ') || this.mouseDown || this.touchActive;
 
-    // Bomb: keyboard K, or mouse right, or double-tap
-    const bomb = this.bombTriggered || this.keys.has('KeyK') || this.mouseRight;
+    // Bomb: single-fire only (K press, right-click press, or two-finger tap).
+    // Holding the key/button must not chain bombs.
+    const bomb = this.bombTriggered;
 
     // Consume single-fire bomb trigger
     const state: InputState = { moveX, moveY, slow, shoot, bomb };
@@ -103,6 +128,9 @@ export class Input {
   // ---- Keyboard ----
   private onKeyDown(e: KeyboardEvent): void {
     this.keys.add(e.code);
+    if (e.code === 'KeyK' && !e.repeat) {
+      this.bombTriggered = true;
+    }
   }
 
   private onKeyUp(e: KeyboardEvent): void {
@@ -114,6 +142,9 @@ export class Input {
     if (e.button === 0) {
       this.mouseDown = true;
       this.mouseDragStart = { x: e.clientX, y: e.clientY };
+      // Sync current position too, or the first drag delta is measured
+      // from a stale (0,0) and the ship jumps to the top-left corner.
+      this.mousePos = { x: e.clientX, y: e.clientY };
     } else if (e.button === 2) {
       this.mouseRight = true;
       this.bombTriggered = true;
@@ -135,26 +166,45 @@ export class Input {
 
   // ---- Touch ----
   private onTouchStart(e: TouchEvent): void {
-    const touch = e.touches[0];
-    this.touchActive = true;
-    this.touchPos = { x: touch.clientX, y: touch.clientY };
-    this.touchStartPos = { x: touch.clientX, y: touch.clientY };
-
-    // Double-tap detection for bomb
-    const now = performance.now();
-    if (now - this.lastTapTime < 300) {
+    if (this.primaryTouchId === null) {
+      const touch = e.changedTouches[0];
+      this.primaryTouchId = touch.identifier;
+      this.touchActive = true;
+      this.touchPos = { x: touch.clientX, y: touch.clientY };
+      this.touchStartPos = { x: touch.clientX, y: touch.clientY };
+    } else if (e.touches.length >= 2) {
+      // Second finger down while steering = bomb (two-finger tap).
+      // Replaces double-tap, which fired accidentally when re-gripping.
       this.bombTriggered = true;
     }
-    this.lastTapTime = now;
   }
 
   private onTouchMove(e: TouchEvent): void {
-    const touch = e.touches[0];
-    this.touchPos = { x: touch.clientX, y: touch.clientY };
+    for (const touch of Array.from(e.changedTouches)) {
+      if (touch.identifier === this.primaryTouchId) {
+        this.touchPos = { x: touch.clientX, y: touch.clientY };
+      }
+    }
   }
 
   private onTouchEnd(e: TouchEvent): void {
-    this.touchActive = false;
+    for (const touch of Array.from(e.changedTouches)) {
+      if (touch.identifier !== this.primaryTouchId) continue;
+      // Primary finger lifted. If another finger is still down, promote it
+      // (re-anchoring the drag origin so the ship doesn't jump); otherwise
+      // steering/shooting stops.
+      const remaining = Array.from(e.touches).find(
+        (t) => t.identifier !== this.primaryTouchId
+      );
+      if (remaining) {
+        this.primaryTouchId = remaining.identifier;
+        this.touchPos = { x: remaining.clientX, y: remaining.clientY };
+        this.touchStartPos = { x: remaining.clientX, y: remaining.clientY };
+      } else {
+        this.primaryTouchId = null;
+        this.touchActive = false;
+      }
+    }
   }
 
   /**
@@ -186,5 +236,9 @@ export class Input {
     window.removeEventListener('touchstart', this.boundTouchStart);
     window.removeEventListener('touchmove', this.boundTouchMove);
     window.removeEventListener('touchend', this.boundTouchEnd);
+    window.removeEventListener('touchcancel', this.boundTouchEnd);
+    window.removeEventListener('contextmenu', this.boundContextMenu);
+    window.removeEventListener('blur', this.boundReset);
+    document.removeEventListener('visibilitychange', this.boundVisibility);
   }
 }

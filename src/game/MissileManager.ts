@@ -40,12 +40,17 @@ export class MissileManager {
 
   update(playerPos: THREE.Vector3, deltaTime: number): void {
     const active = this.pool.getActive();
-    for (const missile of active) {
+    // Backwards: release() swap-removes from the active list.
+    for (let i = active.length - 1; i >= 0; i--) {
+      const missile = active[i];
       missile.update(playerPos, this.particles, deltaTime);
 
-      // Bounds cleanup (same as bullet bounds)
+      // Reclaim expired missiles (age > MAX_AGE sets active=false inside
+      // update) as well as out-of-bounds ones. Without this they keep
+      // occupying pool slots and no new missiles can spawn.
       if (
-        Math.abs(missile.position.x) > 50 || 
+        !missile.active ||
+        Math.abs(missile.position.x) > 50 ||
         Math.abs(missile.position.z) > 50
       ) {
         this.pool.release(missile);

@@ -72,14 +72,17 @@ export class HomingLaserWeapon implements Weapon {
         targetPos
       );
 
-      // Spawn invisible projectile for collision (type 2 is not rendered by BulletManager)
+      // Spawn invisible projectile for collision (type 2 is not rendered by
+      // BulletManager). It steers toward the target position each frame,
+      // so moving enemies are actually tracked, not just initially aimed at.
       bulletManager.spawnPlayerBullet(
         spawnX,
         spawnZ,
         vx,
         vz,
         HomingLaserWeapon.DAMAGE,
-        2
+        2,
+        i < sorted.length ? targetPos : null
       );
     }
 

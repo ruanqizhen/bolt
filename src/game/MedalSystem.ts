@@ -17,12 +17,13 @@ export class MedalSystem {
     // Base score: 500 for stationary, 1000 for moving (in-flight) pickup
     let score = isMoving ? 1000 : 500;
 
-    // Chain bonuses (additional bonus on top of base score)
-    if (this.chain >= 30) {
+    // Chain milestone bonuses — awarded once when the milestone is reached,
+    // not on every medal after it.
+    if (this.chain === 30) {
       score += 100000; // Rainbow medal bonus
-    } else if (this.chain >= 20) {
+    } else if (this.chain === 20) {
       score += 20000; // Gold flash medal bonus
-    } else if (this.chain >= 10) {
+    } else if (this.chain === 10) {
       score += 5000; // Gold medal bonus
     }
 
@@ -34,6 +35,7 @@ export class MedalSystem {
    */
   breakChain(): void {
     this.chain = 0;
+    this.lastPickupMoving = false;
   }
 
   getChain(): number {

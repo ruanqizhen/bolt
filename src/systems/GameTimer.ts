@@ -16,6 +16,8 @@ interface PendingTimer {
 export class GameTimer {
   private static _instance: GameTimer;
   private timers: PendingTimer[] = [];
+  /** Bumped by clear() so an in-progress update() drops its snapshot. */
+  private generation = 0;
 
   static getInstance(): GameTimer {
     if (!GameTimer._instance) {
@@ -77,9 +79,15 @@ export class GameTimer {
    * Tick all pending timers. Call once per frame from the main game loop.
    */
   update(deltaTime: number): void {
-    let writeIdx = 0;
-    for (let i = 0; i < this.timers.length; i++) {
-      const t = this.timers[i];
+    // Work on a snapshot: timers scheduled by callbacks land in the fresh
+    // array and are not ticked until next frame, and clear() called from a
+    // callback (generation bump) drops the rest of the snapshot instead of
+    // resurrecting cleared entries.
+    const gen = this.generation;
+    const current = this.timers;
+    this.timers = [];
+    for (const t of current) {
+      if (this.generation !== gen) break;
       if (t.cancelled) continue;
 
       t.remaining -= deltaTime;
@@ -89,15 +97,15 @@ export class GameTimer {
         continue;
       }
       // Keep alive
-      this.timers[writeIdx++] = t;
+      this.timers.push(t);
     }
-    this.timers.length = writeIdx;
   }
 
   /**
    * Remove all pending timers. Useful on level transitions / game over.
    */
   clear(): void {
+    this.generation++;
     this.timers.length = 0;
   }
 }

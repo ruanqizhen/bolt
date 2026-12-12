@@ -81,12 +81,13 @@ export class WeaponFactory {
   }
 
   /**
-   * Reset weapon level to 1 (e.g., on death).
+   * Reset ALL weapon levels to 1 (e.g., on death), so the penalty
+   * cannot be bypassed by switching to a previously upgraded weapon.
    */
   resetLevel(): void {
-    if (this._currentWeapon) {
-      this._currentWeapon.level = 1;
-    }
+    this.weapons.forEach((w) => {
+      w.level = 1;
+    });
   }
 
   /**

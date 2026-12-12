@@ -19,6 +19,8 @@ export class BomberBoss extends Boss {
 
   constructor(bulletManager: BulletManager, particles: ParticleSystem, gameScene: GameScene) {
     super(4000, 20000, -8, bulletManager, particles, gameScene);
+    this.displayName = '轰炸机 Boss';
+    this.hitboxRadius = 3; // Half the visual width
     this.createVisuals();
     this.setupPhases();
   }
@@ -62,7 +64,7 @@ export class BomberBoss extends Boss {
       hpThreshold: 1.0,
       update: (boss, playerPos, dt) => {
         // Slow sweep left-right
-        boss.position.x = Math.sin(performance.now() * 0.0003) * 4;
+        boss.position.x = Math.sin(boss.elapsed * 0.3) * 4;
 
         // Carpet bombs: streams of bullets from bottom
         if (boss.timer('carpet', 0.3, dt)) {
@@ -94,7 +96,7 @@ export class BomberBoss extends Boss {
       },
       update: (boss, playerPos, dt) => {
         // More aggressive movement
-        boss.position.x = Math.sin(performance.now() * 0.0008) * 5;
+        boss.position.x = Math.sin(boss.elapsed * 0.8) * 5;
 
         // Rapid fan attack
         if (boss.timer('fan', 1.5, dt)) {
@@ -118,7 +120,7 @@ export class BomberBoss extends Boss {
         }
       },
       update: (boss, playerPos, dt) => {
-        boss.position.x = Math.sin(performance.now() * 0.001) * 4;
+        boss.position.x = Math.sin(boss.elapsed * 1.0) * 4;
 
         // Everything combined
         if (boss.timer('carpet2', 0.2, dt)) {

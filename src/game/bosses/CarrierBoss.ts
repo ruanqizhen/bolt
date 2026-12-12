@@ -16,6 +16,8 @@ export class CarrierBoss extends Boss {
 
   constructor(bulletManager: BulletManager, particles: ParticleSystem, gameScene: GameScene) {
     super(6000, 50000, -9, bulletManager, particles, gameScene);
+    this.displayName = '航母 Boss';
+    this.hitboxRadius = 4; // Half the visual width
     this.createVisuals();
     this.setupPhases();
   }
@@ -59,7 +61,7 @@ export class CarrierBoss extends Boss {
       hpThreshold: 1.0,
       update: (boss, playerPos, dt) => {
         // Slow drift
-        boss.position.x = Math.sin(performance.now() * 0.0002) * 2;
+        boss.position.x = Math.sin(boss.elapsed * 0.2) * 2;
 
         // Radial burst from center
         if (boss.timer('radial', 3.0, dt)) {
@@ -82,7 +84,7 @@ export class CarrierBoss extends Boss {
         this.particles.emit('explosion', boss.position.x, 1, boss.position.z);
       },
       update: (boss, playerPos, dt) => {
-        boss.position.x = Math.sin(performance.now() * 0.0006) * 3;
+        boss.position.x = Math.sin(boss.elapsed * 0.6) * 3;
 
         // Flower patterns
         if (boss.timer('flower', 4.0, dt)) {
