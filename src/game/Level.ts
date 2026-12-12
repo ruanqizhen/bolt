@@ -12,6 +12,7 @@ import { ParticleSystem } from '../systems/Particles';
 import { GameScene } from '../core/Scene';
 import { Player } from './Player';
 import { MedalSystem } from './MedalSystem';
+import { ScorePopups } from './ScorePopups';
 import { DifficultyManager } from './DifficultyManager';
 import { WeaponFactory } from './weapons/WeaponFactory';
 import { CollisionSystem, EnemyHitbox } from '../systems/Collision';
@@ -71,6 +72,8 @@ export class Level {
   public bossDefeated = false;
   private bossDefeatTimer = 0;
 
+  private scorePopups: ScorePopups;
+  private trailTimer = 0;
   private powerupRainTimer = 0;
   private powerupRainDuration = 0;
 
@@ -92,6 +95,7 @@ export class Level {
     this.medalSystem = new MedalSystem();
     this.difficultyManager = new DifficultyManager();
     this.missileManager = new MissileManager(scene, particles);
+    this.scorePopups = new ScorePopups(scene);
 
     // Pre-allocate hitboxes (enemies + 1 for boss)
     for (let i = 0; i < Level.ENEMY_POOL_SIZE + 1; i++) {
@@ -227,6 +231,24 @@ export class Level {
       }
     }
 
+    // --- Engine trails (player + a few enemies) and score popups ---
+    this.trailTimer -= deltaTime;
+    if (this.trailTimer <= 0) {
+      this.trailTimer = 0.045;
+      if (player.isAlive) {
+        this.particles.emit('thruster', player.position.x, 0.25, player.position.z + 0.95);
+      }
+      let trailed = 0;
+      for (const enemy of this.enemies) {
+        if (!enemy.alive || trailed >= 6) continue;
+        if (Math.random() < 0.4) {
+          this.particles.emit('thruster', enemy.position.x, 0.25, enemy.position.z - 0.7);
+          trailed++;
+        }
+      }
+    }
+    this.scorePopups.update(deltaTime);
+
     // --- Update boss ---
     if (this.currentBoss) {
       this.currentBoss.update(player.position, deltaTime);
@@ -248,6 +270,7 @@ export class Level {
         if (this.currentBoss.takeDamage(bombDamage)) {
           // Boss killed by bomb!
           player.score += this.currentBoss.score;
+          this.scorePopups.spawn(this.currentBoss.score, this.currentBoss.position.x, this.currentBoss.position.z, '#ffe98a');
           this.bossDefeated = true;
           if (this.audio) {
             this.audio.playSfx('explosion_boss', { x: this.currentBoss.position.x, z: this.currentBoss.position.z });
@@ -320,6 +343,7 @@ export class Level {
         this.bulletManager.releaseBullet(hit.bullet);
         if (!this.currentBoss.alive) {
           player.score += this.currentBoss.score;
+          this.scorePopups.spawn(this.currentBoss.score, this.currentBoss.position.x, this.currentBoss.position.z, '#ffe98a');
           this.bossDefeated = true;
           // Play boss explosion sound
           if (this.audio) {
@@ -371,6 +395,7 @@ export class Level {
       if (dropType === 'medal') {
         const medalScore = this.medalSystem.collect(true);
         player.score += medalScore;
+        this.scorePopups.spawn(medalScore, player.position.x, player.position.z, '#a8f2ff');
         // Play medal sound
         if (this.audio) {
           this.audio.playSfx('medal', { x: player.position.x, z: player.position.z });
@@ -524,6 +549,7 @@ export class Level {
 
   private onEnemyKilled(enemy: Enemy, player: Player): void {
     player.score += enemy.score;
+    this.scorePopups.spawn(enemy.score, enemy.position.x, enemy.position.z);
     
     // Determine explosion tier based on enemy size
     const size = enemy.config.size;

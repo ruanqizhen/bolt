@@ -99,8 +99,14 @@ export class PostProcessor {
         void main() {
           vec4 color = texture2D(tDiffuse, vUv);
           vec4 bloomColor = texture2D(tBloom, vUv);
-          // Add bloom color additively directly in shader
-          gl_FragColor = color + bloomColor;
+          vec3 rgb = color.rgb + bloomColor.rgb;
+          // Vignette: darken toward the corners
+          float dist = distance(vUv, vec2(0.5));
+          rgb *= smoothstep(0.95, 0.45, dist) * 0.38 + 0.62;
+          // Faint CRT scanlines
+          float scan = sin(vUv.y * 1400.0) * 0.5 + 0.5;
+          rgb *= 0.965 + scan * 0.035;
+          gl_FragColor = vec4(rgb, color.a);
         }
       `
     };

@@ -61,7 +61,7 @@ html, body {
 
 .hud-score {
   color: #fff;
-  font-family: 'Rajdhani', sans-serif;
+  font-family: 'SF Mono', Consolas, 'Rajdhani', monospace;
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 1px;
@@ -93,7 +93,7 @@ html, body {
 
 .hud-lives, .hud-bombs, .hud-weapon {
   color: #fff;
-  font-family: 'Rajdhani', sans-serif;
+  font-family: 'SF Mono', Consolas, 'Rajdhani', monospace;
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 1px;
@@ -572,7 +572,7 @@ html, body {
   margin-top: 24px;
   color: rgba(255, 255, 255, 0.4);
   text-decoration: none;
-  font-family: 'Rajdhani', sans-serif;
+  font-family: 'SF Mono', Consolas, 'Rajdhani', monospace;
   font-size: 14px;
   font-weight: 500;
   letter-spacing: 2px;
@@ -591,4 +591,36 @@ html, body {
 .home-link span {
   margin-right: 6px;
   font-size: 16px;
+}
+
+/* Title-screen enemy gallery */
+.title-gallery {
+  display: flex;
+  gap: 16px;
+  align-items: flex-end;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin: 26px auto 30px;
+  max-width: 640px;
+}
+.gallery-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  color: #aab4c0;
+  letter-spacing: 1px;
+  text-transform: capitalize;
+}
+.gallery-item img {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+  filter: drop-shadow(0 0 6px rgba(0, 200, 255, 0.35));
+}
+.gallery-item b {
+  color: #ffd98a;
+  font-family: 'SF Mono', Consolas, monospace;
+  font-size: 12px;
 }

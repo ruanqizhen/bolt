@@ -8,6 +8,8 @@ import { CollisionSystem } from './systems/Collision';
 import { AudioManager } from './systems/Audio';
 import { GameTimer } from './systems/GameTimer';
 import { TextureManager } from './systems/TextureManager';
+import { paintSprite } from './systems/SpritePainter';
+import enemyConfigs from './assets/configs/enemies.json';
 import { PostProcessor } from './core/PostProcessor';
 import { Player } from './game/Player';
 import { BulletManager } from './game/Bullet';
@@ -42,6 +44,7 @@ class Game {
   private player!: Player;
   private bulletManager!: BulletManager;
   private particles!: ParticleSystem;
+  private displayedScore = 0;
   private collision!: CollisionSystem;
   private weaponFactory!: WeaponFactory;
   private homingWeapon!: HomingLaserWeapon;
@@ -264,6 +267,7 @@ class Game {
     this.state.startGame();
     this.player.respawn();
     this.player.score = 0;
+    this.displayedScore = 0;
     this.weaponFactory.switchWeapon('vulcan');
     this.weaponFactory.resetLevel();
     this.startLevel(1);
@@ -385,6 +389,8 @@ class Game {
           homing: 'shoot_homing',
         };
         this.audio.playSfx(sfxMap[weaponType], { x: this.player.position.x, z: this.player.position.z });
+        // Muzzle flash at the nose
+        this.particles.emit('spark', this.player.position.x, 0.35, this.player.position.z - 1.0);
       }
     }
 
@@ -432,7 +438,17 @@ class Game {
     const bossHpEl = document.getElementById('hud-boss-hp');
     const bossHpFill = document.getElementById('boss-hp-bar-fill');
 
-    if (scoreEl) scoreEl.textContent = `得分：${this.player.score.toLocaleString()}`;
+    if (scoreEl) {
+      // Rolling score display
+      if (this.displayedScore !== this.player.score) {
+        const diff = this.player.score - this.displayedScore;
+        this.displayedScore += Math.sign(diff) * Math.max(1, Math.ceil(Math.abs(diff) / 9));
+        if (Math.abs(this.player.score - this.displayedScore) < 1) {
+          this.displayedScore = this.player.score;
+        }
+      }
+      scoreEl.textContent = `得分：${this.displayedScore.toLocaleString()}`;
+    }
     if (livesEl) livesEl.textContent = '❤'.repeat(Math.max(0, this.player.lives));
     if (bombsEl) bombsEl.textContent = `💣 ×${this.player.bombs}`;
 
@@ -467,5 +483,36 @@ window.addEventListener('DOMContentLoaded', async () => {
   // Preload all textures before initializing game
   const tm = TextureManager.getInstance();
   await tm.preloadAll();
+  fillTitleGallery();
   new Game();
 });
+
+/** Title-screen enemy gallery, painted from the code-drawn sprites. */
+function fillTitleGallery(): void {
+  const gallery = document.getElementById('title-gallery');
+  if (!gallery) return;
+  const picks = ['scout_drone', 'interceptor', 'heavy_fighter', 'elite_interceptor', 'alien_core', 'ufo'];
+  const byId = new Map((enemyConfigs as { id: string; score: number }[]).map((c) => [c.id, c]));
+  const items: { key: string; label: string; score: string }[] = picks.map((id) => ({
+    key: `enemies/${id}.png`,
+    label: id.replace(/_/g, ' '),
+    score: String(byId.get(id)?.score ?? ''),
+  }));
+  items.push({ key: 'bosses/tank_boss.png', label: 'boss', score: '5000+' });
+  items.push({ key: 'player/ship.png', label: 'you', score: '—' });
+  for (const item of items) {
+    const canvas = paintSprite(item.key);
+    if (!canvas) continue;
+    const wrap = document.createElement('div');
+    wrap.className = 'gallery-item';
+    const img = document.createElement('img');
+    img.src = canvas.toDataURL();
+    img.alt = item.label;
+    const name = document.createElement('span');
+    name.textContent = item.label;
+    const score = document.createElement('b');
+    score.textContent = item.score;
+    wrap.append(img, name, score);
+    gallery.appendChild(wrap);
+  }
+}
