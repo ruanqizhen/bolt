@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /** Drop item types */
-export type DropType = 'powerup_red' | 'powerup_blue' | 'powerup_purple' | 'bomb' | 'medal';
+export type DropType = 'powerup_red' | 'powerup_blue' | 'powerup_purple' | 'bomb' | 'medal' | 'oneup';
 
 /**
  * A single drop item in the game world.
@@ -24,6 +24,7 @@ export class DropItem {
   private powerupGroup: THREE.Group;
   private bombGroup: THREE.Group;
   private medalGroup: THREE.Group;
+  private oneupGroup: THREE.Group;
 
   private coreMat: THREE.MeshBasicMaterial;
   private shellMat: THREE.MeshBasicMaterial;
@@ -88,6 +89,29 @@ export class DropItem {
     mBody.rotation.x = Math.PI / 2; // Face forward (+Z) so spinning on Y looks like a real 3D coin edge
     this.medalGroup.add(mBody);
     this.mesh.add(this.medalGroup);
+
+    // 4. 1UP (pink heart: two lobes + downward cone, facing the camera)
+    this.oneupGroup = new THREE.Group();
+    const heartMat = new THREE.MeshBasicMaterial({ color: 0xff4477 });
+    const lobeGeom = new THREE.SphereGeometry(0.14, 16, 16);
+    const lobeL = new THREE.Mesh(lobeGeom, heartMat);
+    lobeL.position.set(-0.12, 0.1, 0);
+    const lobeR = new THREE.Mesh(lobeGeom, heartMat);
+    lobeR.position.set(0.12, 0.1, 0);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.36, 16), heartMat);
+    tip.rotation.z = Math.PI; // Point down
+    tip.position.set(0, -0.08, 0);
+    tip.scale.z = 0.55;
+    const heartGlow = new THREE.Mesh(
+      new THREE.SphereGeometry(0.34, 12, 12),
+      new THREE.MeshBasicMaterial({
+        color: 0xff88aa, transparent: true, opacity: 0.3,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      })
+    );
+    heartGlow.layers.set(1); // Bloom
+    this.oneupGroup.add(lobeL, lobeR, tip, heartGlow);
+    this.mesh.add(this.oneupGroup);
   }
 
   spawn(x: number, z: number, type: DropType, baseColor = 0xffffff, isFlashing = false, isRainbow = false): void {
@@ -105,6 +129,7 @@ export class DropItem {
     this.powerupGroup.visible = false;
     this.bombGroup.visible = false;
     this.medalGroup.visible = false;
+    this.oneupGroup.visible = false;
 
     // Configure visuals
     if (type.startsWith('powerup_')) {
@@ -117,6 +142,8 @@ export class DropItem {
       this.shellMat.color.setHex(this.baseColor);
     } else if (type === 'bomb') {
       this.bombGroup.visible = true;
+    } else if (type === 'oneup') {
+      this.oneupGroup.visible = true;
     } else if (type === 'medal') {
       this.medalGroup.visible = true;
       if (this.baseColor === 0xffffff && !this.isFlashing && !this.isRainbow) {
@@ -154,6 +181,11 @@ export class DropItem {
       // Spin horizontally like a coin
       this.medalGroup.rotation.y += deltaTime * 3.5;
       this.medalGroup.rotation.z = Math.sin(this.age * 4) * 0.1; // Gentle wobble
+    } else if (this.type === 'oneup') {
+      // Heartbeat pulse
+      const pulse = 1 + Math.sin(this.age * 6) * 0.15;
+      this.oneupGroup.scale.set(pulse, pulse, pulse);
+      this.oneupGroup.rotation.y = Math.sin(this.age * 2) * 0.4;
     }
 
     // Bob up and down for all items
@@ -225,7 +257,7 @@ export class DropManager {
   /**
    * Spawn a drop at the given position based on roll result.
    */
-  spawn(x: number, z: number, rollResult: 'powerup' | 'bomb' | 'medal' | null, currentWeapon?: string, medalState: 'normal' | 'gold' | 'gold_flash' | 'rainbow' = 'normal'): void {
+  spawn(x: number, z: number, rollResult: 'powerup' | 'bomb' | 'medal' | 'oneup' | null, currentWeapon?: string, medalState: 'normal' | 'gold' | 'gold_flash' | 'rainbow' = 'normal'): void {
     if (!rollResult) return;
 
     let type: DropType;
@@ -234,15 +266,25 @@ export class DropManager {
     let isRainbow = false;
 
     if (rollResult === 'powerup') {
-      const r = Math.random();
-      if (r < 0.5 && currentWeapon) {
-        type = `powerup_${currentWeapon}` as DropType;
+      // 50% chance to drop the player's current weapon color (so it can
+      // upgrade), otherwise a random color. Weapon names map to colors:
+      // vulcan=red, laser=blue, homing=purple.
+      const weaponColor: Record<string, DropType> = {
+        vulcan: 'powerup_red',
+        laser: 'powerup_blue',
+        homing: 'powerup_purple',
+      };
+      const current = currentWeapon ? weaponColor[currentWeapon] : undefined;
+      if (current && Math.random() < 0.5) {
+        type = current;
       } else {
         const colors: DropType[] = ['powerup_red', 'powerup_blue', 'powerup_purple'];
         type = colors[Math.floor(Math.random() * colors.length)];
       }
     } else if (rollResult === 'bomb') {
       type = 'bomb';
+    } else if (rollResult === 'oneup') {
+      type = 'oneup';
     } else {
       type = 'medal';
       if (medalState === 'gold') baseColor = 0xffd700;
@@ -275,6 +317,13 @@ export class DropManager {
   update(deltaTime: number): void {
     for (const drop of this.drops) {
       drop.update(deltaTime);
+    }
+  }
+
+  /** Remove all drops (level change / new game) so they don't carry over. */
+  clear(): void {
+    for (const drop of this.drops) {
+      drop.deactivate();
     }
   }
 

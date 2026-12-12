@@ -13,8 +13,13 @@ export class GameState {
   public highScore = 0;
 
   constructor() {
-    const saved = localStorage.getItem('bolt_highscore');
-    if (saved) this.highScore = parseInt(saved, 10) || 0;
+    try {
+      const saved = localStorage.getItem('bolt_highscore');
+      if (saved) this.highScore = parseInt(saved, 10) || 0;
+    } catch {
+      // Storage unavailable (private mode etc.) — play without persistence.
+      this.highScore = 0;
+    }
   }
 
   startGame(): void {
@@ -52,7 +57,11 @@ export class GameState {
   saveHighScore(score: number): void {
     if (score > this.highScore) {
       this.highScore = score;
-      localStorage.setItem('bolt_highscore', String(score));
+      try {
+        localStorage.setItem('bolt_highscore', String(score));
+      } catch {
+        // Ignore storage failures; the in-memory high score still updates.
+      }
     }
   }
 

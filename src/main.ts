@@ -51,6 +51,7 @@ class Game {
   private bombSystem!: BombSystem;
   private level!: Level;
   private state: GameState;
+  private paused = false;
 
   // UI refs
   private screens = {
@@ -117,13 +118,27 @@ class Game {
     );
     this.gameLoop.start();
 
-    // Show title
+    // Show title (also refreshes the high-score display)
     this.showScreen('title');
 
-    // Show high score on title
-    if (this.state.highScore > 0) {
-      const hs = document.getElementById('title-highscore');
-      if (hs) hs.textContent = `HIGH SCORE: ${this.state.highScore.toLocaleString()}`;
+    // Auto-pause when the tab is hidden mid-game
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.state.screen === 'playing' && !this.paused) {
+        this.setPaused(true);
+      }
+    });
+  }
+
+  private setPaused(paused: boolean): void {
+    if (this.state.screen !== 'playing') paused = false;
+    this.paused = paused;
+    const el = document.getElementById('screen-pause');
+    if (el) el.style.display = paused ? 'flex' : 'none';
+    this.input.resetState();
+    if (paused) {
+      this.audio.pauseBGM();
+    } else {
+      this.audio.resumeBGM(`stage${this.state.currentLevel}`, true);
     }
   }
 
@@ -207,8 +222,10 @@ class Game {
     addResponsiveListener('btn-continue', () => {
       if (this.state.useContinue()) {
         this.audio.playSfx('continue');
+        this.player.refillForContinue();
         this.player.respawn();
         this.showScreen('playing');
+        this.audio.resumeBGM(`stage${this.state.currentLevel}`);
         this.updateHUD();
       }
     });
@@ -236,6 +253,13 @@ class Game {
 
   private setupKeyBindings(): void {
     window.addEventListener('keydown', (e) => {
+      // FPS counter toggle (hidden by default)
+      if (e.code === 'KeyF' && !e.repeat) {
+        const fps = document.getElementById('fps-counter');
+        if (fps) fps.style.display = fps.style.display === 'block' ? 'none' : 'block';
+        return;
+      }
+
       // Title screen: any key starts
       if (this.state.screen === 'title' && (e.code === 'Space' || e.code === 'Enter')) {
         this.audio.init();
@@ -244,6 +268,16 @@ class Game {
       }
 
       if (this.state.screen !== 'playing') return;
+
+      // Pause / resume
+      if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
+        this.setPaused(!this.paused);
+        return;
+      }
+      if (this.paused) {
+        if (e.code === 'KeyM') this.audio.toggleMute();
+        return;
+      }
 
       if (e.code === 'Digit1') {
         this.weaponFactory.switchWeapon('vulcan');
@@ -265,6 +299,7 @@ class Game {
 
   private startGame(): void {
     this.state.startGame();
+    this.player.resetStats();
     this.player.respawn();
     this.player.score = 0;
     this.displayedScore = 0;
@@ -307,10 +342,24 @@ class Game {
     if (this.screens.hud) this.screens.hud.style.display = 'none';
     if (this.screens.help) this.screens.help.style.display = 'none';
 
+    if (screen !== 'playing' && this.paused) {
+      this.paused = false;
+      const pauseEl = document.getElementById('screen-pause');
+      if (pauseEl) pauseEl.style.display = 'none';
+    }
+
     switch (screen) {
-      case 'title':
+      case 'title': {
         if (this.screens.title) this.screens.title.style.display = 'flex';
+        // Refresh high score every time we return to the title
+        const hs = document.getElementById('title-highscore');
+        if (hs) {
+          hs.textContent = this.state.highScore > 0
+            ? `HIGH SCORE: ${this.state.highScore.toLocaleString()}`
+            : '';
+        }
         break;
+      }
       case 'help':
         if (this.screens.help) this.screens.help.style.display = 'flex';
         break;
@@ -323,6 +372,8 @@ class Game {
         if (el) el.textContent = `得分：${this.player.score.toLocaleString()}`;
         const cl = document.getElementById('continues-left');
         if (cl) cl.textContent = String(this.state.continues);
+        const continueBtn = document.getElementById('btn-continue') as HTMLButtonElement | null;
+        if (continueBtn) continueBtn.disabled = this.state.continues <= 0;
         break;
       }
       case 'level_clear': {
@@ -347,6 +398,8 @@ class Game {
   }
 
   private update(deltaTime: number): void {
+    if (this.paused) return;
+
     // Always update scene for background animation
     this.gameScene.update(deltaTime);
 
@@ -462,11 +515,17 @@ class Game {
       weaponEl.textContent = `${typeName} Lv.${this.weaponFactory.currentLevel}`;
     }
 
-    // Boss HP
+    // Boss HP: label is 警告 during the warning, the boss name in the fight
+    const bossLabel = document.getElementById('boss-hp-label');
     if (this.level.isBossActive()) {
       if (bossHpEl) bossHpEl.classList.remove('hidden');
+      if (bossLabel) bossLabel.textContent = this.level.getBossName();
       if (bossHpFill) bossHpFill.style.width = `${this.level.getBossHpPercent() * 100}%`;
-    } else if (!this.level.isBossWarningActive()) {
+    } else if (this.level.isBossWarningActive()) {
+      if (bossHpEl) bossHpEl.classList.remove('hidden');
+      if (bossLabel) bossLabel.textContent = '警告';
+      if (bossHpFill) bossHpFill.style.width = '100%';
+    } else {
       if (bossHpEl) bossHpEl.classList.add('hidden');
     }
 

@@ -58,7 +58,11 @@ export class Pool<T extends Poolable> {
    * Release an item back to the pool.
    */
   release(item: T): void {
-    if (!item.active) return;
+    // Key on poolIndex, not `active`: an item may have set active=false
+    // itself (e.g. a missile that expired or was shot down) while still
+    // occupying a slot in activeItems. Releasing it must still reclaim
+    // the slot, otherwise the pool leaks until it is exhausted.
+    if (item.poolIndex < 0) return;
 
     // Constant-time removal: swap with last element
     const index = item.poolIndex;

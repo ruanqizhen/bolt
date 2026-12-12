@@ -3,23 +3,18 @@ import { Enemy } from './Enemy';
 
 /**
  * EnemyAI — Updates enemy positions based on their AI behavior type.
- * Runs at a throttled rate (10 FPS) per the PRD.
+ * Runs every frame (the old 10 FPS throttle made movement visibly steppy,
+ * and discarding the accumulator remainder slowed enemies below config).
  */
 export class EnemyAI {
-  private throttleAccum = 0;
-  private static readonly AI_INTERVAL = 1 / 10; // 10 FPS
   private static readonly SCROLL_SPEED = 4.0; // Base speed for ground units to match environment scroll
 
   /**
-   * Update all enemy AI. Call every frame; internally throttles to 10 FPS.
+   * Update all enemy AI. Call every frame.
    * @param difficultySpeedMult  Multiplier from DifficultyManager (1.0 = normal).
    */
   update(enemies: Enemy[], playerPos: THREE.Vector3, deltaTime: number, difficultySpeedMult = 1.0): void {
-    this.throttleAccum += deltaTime;
-    if (this.throttleAccum < EnemyAI.AI_INTERVAL) return;
-
-    const dt = this.throttleAccum;
-    this.throttleAccum = 0;
+    const dt = deltaTime;
 
     for (const enemy of enemies) {
       if (!enemy.alive) continue;

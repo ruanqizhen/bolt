@@ -16,6 +16,8 @@ export class TankBoss extends Boss {
 
   constructor(bulletManager: BulletManager, particles: ParticleSystem, gameScene: GameScene) {
     super(2400, 10000, -8, bulletManager, particles, gameScene);
+    this.displayName = '坦克 Boss';
+    this.hitboxRadius = 2.5; // Half the visual width
     this.createVisuals();
     this.setupPhases();
   }
@@ -76,7 +78,7 @@ export class TankBoss extends Boss {
         }
 
         // Slow horizontal drift
-        boss.position.x = Math.sin(performance.now() * 0.0005) * 3;
+        boss.position.x = Math.sin(boss.elapsed * 0.5) * 3;
       },
     };
 
@@ -110,7 +112,7 @@ export class TankBoss extends Boss {
         }
 
         // More aggressive movement
-        boss.position.x = Math.sin(performance.now() * 0.001) * 4;
+        boss.position.x = Math.sin(boss.elapsed * 1.0) * 4;
       },
     };
 

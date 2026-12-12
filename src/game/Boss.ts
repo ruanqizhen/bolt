@@ -28,6 +28,12 @@ export class Boss {
   public alive = true;
   public active = false; // Set to true after entry animation
   public score: number;
+  /** Display name for the HUD boss bar (set by subclasses). */
+  public displayName = 'Boss';
+  /** Collision radius matching the visual width (set by subclasses). */
+  public hitboxRadius = 2.5;
+  /** Accumulated game time (seconds); use instead of performance.now(). */
+  public elapsed = 0;
 
   protected patterns: BulletPatterns;
   protected particles: ParticleSystem;
@@ -42,6 +48,10 @@ export class Boss {
 
   // Attack timers
   public timers: Map<string, number> = new Map();
+
+  // Hit-flash state (MeshBasicMaterial has no emissive, flash via color)
+  private flashTimer = 0;
+  private flashMats: { mat: THREE.MeshBasicMaterial; color: THREE.Color }[] | null = null;
 
   /** Difficulty-driven interval multiplier (lower = faster attacks). Set externally by Level. */
   public difficultyIntervalMult = 1.0;
@@ -73,7 +83,13 @@ export class Boss {
    * Cooldown is automatically scaled by difficultyIntervalMult.
    */
   timer(name: string, cooldown: number, dt: number): boolean {
-    const current = this.timers.get(name) ?? 0;
+    const current = this.timers.get(name);
+    if (current === undefined) {
+      // First use (fight start or a new phase's attack): wait half a
+      // cooldown instead of every attack firing on the first frame.
+      this.timers.set(name, cooldown * 0.5 * this.difficultyIntervalMult);
+      return false;
+    }
     const next = current - dt;
     if (next <= 0) {
       this.timers.set(name, cooldown * this.difficultyIntervalMult);
@@ -85,10 +101,18 @@ export class Boss {
 
   update(playerPos: THREE.Vector3, deltaTime: number): void {
     if (!this.alive) return;
+    this.elapsed += deltaTime;
 
-    // Entry animation
+    // Hit-flash decay (also runs during entry, when the boss can be shot)
+    if (this.flashTimer > 0) {
+      this.flashTimer -= deltaTime;
+      if (this.flashTimer <= 0) this.restoreFlash();
+    }
+
+    // Entry animation (fast enough not to be a long invulnerable wait;
+    // the boss is damageable while entering, it just doesn't attack yet)
     if (this.entering) {
-      this.position.z += 3 * deltaTime;
+      this.position.z += 6 * deltaTime;
       if (this.position.z >= this.entryTargetZ) {
         this.position.z = this.entryTargetZ;
         this.entering = false;
@@ -123,18 +147,21 @@ export class Boss {
   }
 
   takeDamage(amount: number): boolean {
+    if (!this.alive) return false;
     this.hp -= amount;
 
-    // Flash
-    this.mesh.traverse((child) => {
-      if (child instanceof THREE.Mesh) {
-        const mat = child.material as THREE.MeshStandardMaterial;
-        if (mat.emissiveIntensity !== undefined) {
-          mat.emissiveIntensity = 1.0;
-          GameTimer.getInstance().schedule(0.05, () => { mat.emissiveIntensity = 0.2; });
+    // Flash white via material color (bosses use MeshBasicMaterial,
+    // which has no emissive — the old emissive flash never showed).
+    if (!this.flashMats) {
+      this.flashMats = [];
+      this.mesh.traverse((child) => {
+        if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshBasicMaterial) {
+          this.flashMats!.push({ mat: child.material, color: child.material.color.clone() });
         }
-      }
-    });
+      });
+    }
+    for (const { mat } of this.flashMats) mat.color.setRGB(4, 4, 4);
+    this.flashTimer = 0.08;
 
     if (this.hp <= 0) {
       this.die();
@@ -143,9 +170,16 @@ export class Boss {
     return false;
   }
 
+  private restoreFlash(): void {
+    if (!this.flashMats) return;
+    for (const { mat, color } of this.flashMats) mat.color.copy(color);
+  }
+
   private die(): void {
     this.alive = false;
     this.active = false;
+    this.flashTimer = 0;
+    this.restoreFlash();
 
     // Massive explosion sequence (game-loop driven)
     const timer = GameTimer.getInstance();

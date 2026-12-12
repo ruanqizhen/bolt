@@ -1,5 +1,5 @@
 /* ===== Google Font ===== */
-@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=Orbitron:wght@700;900&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&family=Orbitron:wght@700;900&family=Rajdhani:wght@500;600;700&display=swap');
 
 /* ===== Global Reset ===== */
 *, *::before, *::after {
@@ -47,6 +47,7 @@ html, body {
   top: 0;
   left: 0;
   right: 0;
+  bottom: 0;
   pointer-events: none;
   z-index: 10;
 }
@@ -179,6 +180,17 @@ html, body {
 }
 
 /* ===== FPS Counter ===== */
+.pause-overlay {
+  background: rgba(0, 5, 20, 0.55);
+  z-index: 60;
+}
+
+.menu-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 .fps-counter {
   position: absolute;
   bottom: 8px;

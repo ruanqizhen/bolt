@@ -184,8 +184,10 @@ export class Player {
     this.position.x = THREE.MathUtils.clamp(this.position.x, -halfW, halfW);
     this.position.z = THREE.MathUtils.clamp(this.position.z, -halfH, halfH);
 
-    // Tilt when moving laterally
-    this.bodyMesh.rotation.z = -input.moveX * 0.3;
+    // Tilt when moving laterally (keyboard or mouse/touch drag)
+    const dragTilt = dragDelta ? THREE.MathUtils.clamp(-dragDelta.dx * 0.008, -0.5, 0.5) : 0;
+    const targetTilt = THREE.MathUtils.clamp(-input.moveX * 0.3 + dragTilt, -0.6, 0.6);
+    this.bodyMesh.rotation.z += (targetTilt - this.bodyMesh.rotation.z) * Math.min(1, deltaTime * 12);
 
     // --- Invincibility shield ---
     if (this.isInvincible) {
@@ -225,8 +227,9 @@ export class Player {
   /**
    * Called when the player is hit by an enemy or bullet.
    */
-  hit(): void {
-    if (this.isInvincible || !this.isAlive) return;
+  /** Returns true if the hit actually landed (not invincible/dead). */
+  hit(): boolean {
+    if (this.isInvincible || !this.isAlive) return false;
 
     this.lives--;
     if (this.lives <= 0) {
@@ -237,6 +240,19 @@ export class Player {
       this.invincibleTimer = Player.INVINCIBLE_DURATION;
       this.flashTimer = 0;
     }
+    return true;
+  }
+
+  /** Reset lives/bombs for a brand-new game. */
+  resetStats(): void {
+    this.lives = 3;
+    this.bombs = 3;
+  }
+
+  /** Refill lives/bombs when using a continue. */
+  refillForContinue(): void {
+    this.lives = 3;
+    this.bombs = Math.max(this.bombs, 3);
   }
 
   private die(): void {

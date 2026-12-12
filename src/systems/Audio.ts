@@ -45,7 +45,13 @@ export class AudioManager {
   private bgmOscillators: OscillatorNode[] = [];
   private bgmPlaying = false;
   private currentBgmId: string | null = null;
+  /** Last BGM started, so it can be resumed after stop/mute/pause/continue. */
+  private lastBgmId: string | null = null;
   private bgmFadeTimer: number | null = null;
+  private bgmTransitionTimer: number | null = null;
+  /** True while the game is paused; blocks resumeBGM from unmute etc. */
+  private bgmSuspended = false;
+  private bgmCleanupTimer: number | null = null;
 
   // Volume settings
   private sfxVolume = 0.4;
@@ -562,19 +568,30 @@ export class AudioManager {
     if (!this.ctx || !this.bgmGain) return; // Guard for null
     this.ensureContext();
 
-    if (this.bgmFadeTimer !== null) {
-      clearTimeout(this.bgmFadeTimer);
-      this.bgmFadeTimer = null;
-    }
+    // A direct start supersedes any pending crossfade.
+    this.cancelTransitionTimer();
 
     const config = this.bgmPresets[bgmId];
     if (!config) return;
 
-    // If same BGM is already playing, do nothing
+    // If same BGM is already playing, do nothing. (Check before clearing
+    // the loop timer, or the music would stop at the end of this loop.)
     if (this.bgmPlaying && this.currentBgmId === bgmId) return;
 
+    if (this.bgmFadeTimer !== null) {
+      clearTimeout(this.bgmFadeTimer);
+      this.bgmFadeTimer = null;
+    }
+    // Cancel a pending fade-out cleanup so it can't kill the new loop.
+    if (this.bgmCleanupTimer !== null) {
+      clearTimeout(this.bgmCleanupTimer);
+      this.bgmCleanupTimer = null;
+    }
+
     this.currentBgmId = bgmId;
+    this.lastBgmId = bgmId;
     this.bgmPlaying = true;
+    this.bgmSuspended = false;
 
     // Fade in
     this.bgmGain.gain.cancelScheduledValues(this.ctx.currentTime);
@@ -622,6 +639,9 @@ export class AudioManager {
    * Stop background music with fade-out
    */
   stopBGM(fadeDuration = 0.5): void {
+    // Cancel any pending crossfade start, or the music would come back
+    // on its own after death / level clear / mute.
+    this.cancelTransitionTimer();
     if (this.bgmFadeTimer !== null) {
       clearTimeout(this.bgmFadeTimer);
       this.bgmFadeTimer = null;
@@ -631,6 +651,28 @@ export class AudioManager {
     this.fadeOutBGM(fadeDuration);
     this.bgmPlaying = false;
     this.currentBgmId = null;
+    // lastBgmId is kept for resumeBGM().
+  }
+
+  /** Pause BGM with the game; resumeBGM() won't restart it until unpaused. */
+  pauseBGM(): void {
+    this.bgmSuspended = true;
+    this.stopBGM(0.1);
+  }
+
+  /** Resume the most recent BGM (after continue, unmute, or unpause). */
+  resumeBGM(fallbackId?: string, fromPause = false): void {
+    if (fromPause) this.bgmSuspended = false;
+    if (this.muted || this.bgmPlaying || this.bgmSuspended) return;
+    const id = this.lastBgmId ?? fallbackId;
+    if (id) this.startBGM(id);
+  }
+
+  private cancelTransitionTimer(): void {
+    if (this.bgmTransitionTimer !== null) {
+      clearTimeout(this.bgmTransitionTimer);
+      this.bgmTransitionTimer = null;
+    }
   }
 
   private fadeOutBGM(duration: number): void {
@@ -645,8 +687,10 @@ export class AudioManager {
     this.bgmGain.gain.setValueAtTime(this.bgmGain.gain.value, this.ctx.currentTime);
     this.bgmGain.gain.linearRampToValueAtTime(0, this.ctx.currentTime + duration);
 
-    // Clear oscillators after fade
-    setTimeout(() => {
+    // Clear oscillators after fade (handle kept so startBGM can cancel it)
+    if (this.bgmCleanupTimer !== null) clearTimeout(this.bgmCleanupTimer);
+    this.bgmCleanupTimer = setTimeout(() => {
+      this.bgmCleanupTimer = null;
       for (const osc of this.bgmOscillators) {
         try {
           osc.stop();
@@ -672,9 +716,13 @@ export class AudioManager {
 
     // Fade out current
     this.fadeOutBGM(crossfadeDuration);
+    this.bgmPlaying = false;
+    this.currentBgmId = null;
 
-    // Start new with delay
-    setTimeout(() => {
+    // Start new with delay (handle kept: stopBGM/mute cancels it)
+    this.cancelTransitionTimer();
+    this.bgmTransitionTimer = setTimeout(() => {
+      this.bgmTransitionTimer = null;
       this.startBGM(newBgmId);
     }, crossfadeDuration * 1000);
   }
@@ -700,6 +748,9 @@ export class AudioManager {
     }
     if (this.muted) {
       this.stopBGM(0.1);
+    } else {
+      // Unmuting brings the music back instead of waiting for next level.
+      this.resumeBGM();
     }
   }
 
@@ -717,9 +768,9 @@ export class AudioManager {
 
   dispose(): void {
     this.stopBGM(0.1);
-    if (this.bgmFadeTimer) {
-      clearTimeout(this.bgmFadeTimer);
-    }
+    if (this.bgmFadeTimer) clearTimeout(this.bgmFadeTimer);
+    if (this.bgmCleanupTimer) clearTimeout(this.bgmCleanupTimer);
+    this.cancelTransitionTimer();
     this.ctx?.close();
   }
 }

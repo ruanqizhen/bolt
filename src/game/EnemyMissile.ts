@@ -90,6 +90,9 @@ export class EnemyMissile implements Poolable {
     this.active = true;
     this.mesh.visible = true;
     this.position.copy(pos);
+    // Place the mesh immediately, or the first frame renders the missile
+    // at its previous death position.
+    this.mesh.position.copy(pos);
     this.speed = speed;
     this.hp = hp;
     this.maxHp = hp;
@@ -171,9 +174,12 @@ export class EnemyMissile implements Poolable {
   }
 
   dispose(): void {
-    this.bodyMesh.geometry.dispose();
-    (this.bodyMesh.material as THREE.Material).dispose();
-    this.glowMesh.geometry.dispose();
-    (this.glowMesh.material as THREE.Material).dispose();
+    // Dispose every part (body, nose, fins, glow), not just body/glow.
+    this.mesh.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        child.geometry.dispose();
+        if (child.material instanceof THREE.Material) child.material.dispose();
+      }
+    });
   }
 }

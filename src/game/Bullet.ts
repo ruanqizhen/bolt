@@ -51,6 +51,8 @@ export class BulletData implements Poolable {
   owner: 'player' | 'enemy' = 'player';
   /** Visual type: 0=vulcan, 1=laser, 2=homing (if projectile) */
   type = 0;
+  /** Homing target position (live reference), steered toward in update. */
+  target: THREE.Vector3 | null = null;
 
   reset(): void {
     this.position.set(0, 0, 0);
@@ -60,6 +62,7 @@ export class BulletData implements Poolable {
     this.age = 0;
     this.owner = 'player';
     this.type = 0;
+    this.target = null;
     this.poolIndex = -1;
   }
 }
@@ -289,7 +292,7 @@ export class BulletManager {
   /**
    * Spawn a player bullet.
    */
-  spawnPlayerBullet(x: number, z: number, vx: number, vz: number, damage = 10, type = 0): BulletData | null {
+  spawnPlayerBullet(x: number, z: number, vx: number, vz: number, damage = 10, type = 0, target: THREE.Vector3 | null = null): BulletData | null {
     const bullet = this.playerPool.acquire();
     if (!bullet) return null;
     bullet.position.set(x, 0.2, z);
@@ -297,6 +300,7 @@ export class BulletManager {
     bullet.damage = damage;
     bullet.type = type;
     bullet.owner = 'player';
+    bullet.target = target;
     return bullet;
   }
 
@@ -438,6 +442,25 @@ export class BulletManager {
 
   private updatePool(pool: Pool<BulletData>, deltaTime: number): void {
     pool.forEach((bullet) => {
+      // Homing projectiles steer toward their (moving) target instead of
+      // flying straight from the initial aim.
+      if (bullet.target) {
+        const desired = BulletManager.TEMP_VEC
+          .subVectors(bullet.target, bullet.position)
+          .setY(0);
+        const speed = bullet.velocity.length();
+        if (desired.lengthSq() > 0.0001 && speed > 0) {
+          desired.normalize();
+          const current = BulletManager.TEMP_VEC_B.copy(bullet.velocity).normalize();
+          const angle = current.angleTo(desired);
+          if (angle > 0.001) {
+            const maxTurn = 10 * deltaTime; // rad/s
+            const t = Math.min(1, maxTurn / angle);
+            current.lerp(desired, t).normalize().multiplyScalar(speed);
+            bullet.velocity.copy(current);
+          }
+        }
+      }
       bullet.position.x += bullet.velocity.x * deltaTime;
       bullet.position.y += bullet.velocity.y * deltaTime;
       bullet.position.z += bullet.velocity.z * deltaTime;

@@ -138,6 +138,15 @@ export class Level {
     // Resort by new times to keep the while loop working
     this.events.sort((a, b) => a.time - b.time);
 
+    // Align boss spawn with the warning: configs put the boss 8s after the
+    // warning, which is a long empty wait. Spawn 3s after the warning.
+    const warning = this.events.find((ev) => ev.event === 'boss_warning');
+    const bossEv = this.events.find((ev) => ev.boss);
+    if (warning && bossEv && bossEv.time - warning.time > 3) {
+      bossEv.time = warning.time + 3;
+      this.events.sort((a, b) => a.time - b.time);
+    }
+
     this.eventIndex = 0;
     this.elapsed = 0;
     this.isComplete = false;
@@ -164,6 +173,11 @@ export class Level {
     this.bulletManager.clearAll();
     this.missileManager.clearAll();
     this.particles.clear();
+
+    // Clear drops and medal chain so they don't carry into the next
+    // level / new game.
+    this.dropManager.clear();
+    this.medalSystem.breakChain();
 
     // Clear all pending game-loop timers from previous level
     GameTimer.getInstance().clear();
@@ -263,18 +277,12 @@ export class Level {
       for (const enemy of this.enemies) {
         if (!enemy.alive) continue;
         if (enemy.takeDamage(bombDamage)) {
-          this.onEnemyKilled(enemy, player);
+          this.onEnemyKilled(enemy, player, weaponFactory.currentType);
         }
       }
-      if (this.currentBoss?.alive && this.currentBoss.active) {
+      if (this.currentBoss?.alive) {
         if (this.currentBoss.takeDamage(bombDamage)) {
-          // Boss killed by bomb!
-          player.score += this.currentBoss.score;
-          this.scorePopups.spawn(this.currentBoss.score, this.currentBoss.position.x, this.currentBoss.position.z, '#ffe98a');
-          this.bossDefeated = true;
-          if (this.audio) {
-            this.audio.playSfx('explosion_boss', { x: this.currentBoss.position.x, z: this.currentBoss.position.z });
-          }
+          this.onBossKilled(player);
         }
       }
     }
@@ -290,11 +298,11 @@ export class Level {
       h.inView = e.alive ? e.isInPlayArea() : false;
     }
 
-    // Add boss hitbox at the end of the pool
-    if (this.currentBoss?.alive && this.currentBoss.active) {
+    // Add boss hitbox at the end of the pool (damageable during entry too)
+    if (this.currentBoss?.alive) {
       const h = this.hitboxPool[hIdx++];
       h.position.copy(this.currentBoss.position);
-      h.radius = 2.5;
+      h.radius = this.currentBoss.hitboxRadius;
       h.alive = true;
       h.inView = true;
     }
@@ -316,16 +324,53 @@ export class Level {
       this.missileManager.getActiveMissiles()
     );
 
-    // Player hit
+    // Player hit — side effects only when the hit actually lands (not
+    // while invincible, where this used to re-trigger every frame).
     if (result.playerHit || result.playerEnemyCollision !== null) {
-      player.hit();
-      this.particles.emit('explosion', player.position.x, 0.5, player.position.z);
-      this.gameScene.spawnExplosionLight(player.position.clone(), 0xff4400, 4);
-      weaponFactory.resetLevel();
-      this.medalSystem.breakChain();
-      // Play hit sound
-      if (this.audio) {
-        this.audio.playSfx('hit', { x: player.position.x, z: player.position.z });
+      if (player.hit()) {
+        this.particles.emit('explosion', player.position.x, 0.5, player.position.z);
+        this.gameScene.spawnExplosionLight(player.position.clone(), 0xff4400, 4);
+        weaponFactory.resetLevel();
+        this.medalSystem.breakChain();
+        if (this.audio) {
+          this.audio.playSfx('hit', { x: player.position.x, z: player.position.z });
+        }
+
+        // Remove the enemy bullet that hit, so it can't hit again.
+        for (const bullet of this.bulletManager.getActiveEnemyBullets()) {
+          const dx = bullet.position.x - player.position.x;
+          const dz = bullet.position.z - player.position.z;
+          if (dx * dx + dz * dz < 0.2 * 0.2) {
+            this.bulletManager.releaseBullet(bullet);
+            break;
+          }
+        }
+        // Remove a missile that hit, likewise.
+        for (const missile of this.missileManager.getActiveMissiles()) {
+          if (!missile.active) continue;
+          const dx = missile.position.x - player.position.x;
+          const dz = missile.position.z - player.position.z;
+          if (dx * dx + dz * dz < (Player.BODY_RADIUS + 0.25) ** 2) {
+            this.particles.emitExplosion('tiny', missile.position.x, 0.5, missile.position.z);
+            this.missileManager.releaseMissile(missile);
+            break;
+          }
+        }
+        // Ramming destroys the enemy too (no score/drop for a ram);
+        // ramming the boss damages it.
+        if (result.playerEnemyCollision !== null) {
+          const idx = result.playerEnemyCollision;
+          if (idx === this.enemies.length && this.currentBoss?.alive) {
+            if (this.currentBoss.takeDamage(100)) this.onBossKilled(player);
+          } else {
+            const enemy = this.enemies[idx];
+            if (enemy?.alive) {
+              enemy.alive = false;
+              enemy.mesh.visible = false;
+              this.particles.emitExplosion('small', enemy.position.x, 0.5, enemy.position.z);
+            }
+          }
+        }
       }
     }
 
@@ -341,14 +386,8 @@ export class Level {
           this.audio.playSfx('hit', { x: hit.bullet.position.x, z: hit.bullet.position.z });
         }
         this.bulletManager.releaseBullet(hit.bullet);
-        if (!this.currentBoss.alive) {
-          player.score += this.currentBoss.score;
-          this.scorePopups.spawn(this.currentBoss.score, this.currentBoss.position.x, this.currentBoss.position.z, '#ffe98a');
-          this.bossDefeated = true;
-          // Play boss explosion sound
-          if (this.audio) {
-            this.audio.playSfx('explosion_boss', { x: this.currentBoss.position.x, z: this.currentBoss.position.z });
-          }
+        if (!this.currentBoss.alive && !this.bossDefeated) {
+          this.onBossKilled(player);
         }
         continue;
       }
@@ -364,7 +403,7 @@ export class Level {
       this.bulletManager.releaseBullet(hit.bullet);
 
       if (enemy.takeDamage(hit.bullet.damage)) {
-        this.onEnemyKilled(enemy, player);
+        this.onEnemyKilled(enemy, player, weaponFactory.currentType);
       }
     }
 
@@ -402,6 +441,11 @@ export class Level {
         }
       } else if (dropType === 'bomb') {
         player.bombs = Math.min(player.bombs + 1, 9);
+        if (this.audio) {
+          this.audio.playSfx('powerup', { x: player.position.x, z: player.position.z });
+        }
+      } else if (dropType === 'oneup') {
+        player.lives = Math.min(player.lives + 1, 9);
         if (this.audio) {
           this.audio.playSfx('powerup', { x: player.position.x, z: player.position.z });
         }
@@ -444,7 +488,7 @@ export class Level {
       }
     } else if (event.event === 'boss_warning') {
       this.bossWarningActive = true;
-      this.bossWarningTimer = 8;
+      this.bossWarningTimer = 3; // Boss spawns 3s after the warning
       // Show boss HP bar
       const bossHp = document.getElementById('hud-boss-hp');
       if (bossHp) bossHp.classList.remove('hidden');
@@ -481,6 +525,20 @@ export class Level {
     const count = event.count || 1;
     const globalXOffset = (Math.random() - 0.5) * 2; // Slight group offset for unpredictability
 
+    // Line formation: compress spacing and clamp the center so the whole
+    // line fits the visible width (half-width ~7) instead of half of it
+    // flying off-screen.
+    let lineSpacing = event.spacing ?? 2;
+    let lineCenter = (event.x ?? 0) + globalXOffset;
+    if (event.pattern === 'line' && count > 1) {
+      lineSpacing = Math.min(lineSpacing, 14 / (count - 1));
+      const halfWidth = ((count - 1) / 2) * lineSpacing;
+      lineCenter = THREE.MathUtils.clamp(lineCenter, -7 + halfWidth, 7 - halfWidth);
+    }
+    // Spawn depth: compress the z stagger for big waves so the tail does
+    // not spawn past the z<-25 cleanup line and get deleted next frame.
+    const zStagger = count > 1 ? Math.min(1.5, 9 / (count - 1)) : 0;
+
     for (let i = 0; i < count; i++) {
       const enemy = this.enemies.find(e => !e.alive);
       if (!enemy) break;
@@ -490,16 +548,15 @@ export class Level {
       // Positioning
       let x: number;
       if (event.pattern === 'line') {
-        const baseX = (event.x ?? 0) + globalXOffset;
-        const spacing = event.spacing ?? 2;
-        x = baseX + (i - (count - 1) / 2) * spacing;
+        x = lineCenter + (i - (count - 1) / 2) * lineSpacing;
       } else if (event.pattern === 'fixed') {
         x = (event.x ?? 0) + (Math.random() - 0.5) * 0.5;
       } else {
         x = (Math.random() - 0.5) * 12;
       }
+      x = THREE.MathUtils.clamp(x, -7, 7);
 
-      enemy.position.set(x, 0, -15 - i * 1.5);
+      enemy.position.set(x, 0, -15 - i * zStagger);
       enemy.startX = x;
       enemy.spawnTime = this.elapsed;
 
@@ -547,7 +604,17 @@ export class Level {
     });
   }
 
-  private onEnemyKilled(enemy: Enemy, player: Player): void {
+  private onBossKilled(player: Player): void {
+    if (!this.currentBoss || this.bossDefeated) return;
+    player.score += this.currentBoss.score;
+    this.scorePopups.spawn(this.currentBoss.score, this.currentBoss.position.x, this.currentBoss.position.z, '#ffe98a');
+    this.bossDefeated = true;
+    if (this.audio) {
+      this.audio.playSfx('explosion_boss', { x: this.currentBoss.position.x, z: this.currentBoss.position.z });
+    }
+  }
+
+  private onEnemyKilled(enemy: Enemy, player: Player, currentWeapon?: string): void {
     player.score += enemy.score;
     this.scorePopups.spawn(enemy.score, enemy.position.x, enemy.position.z);
     
@@ -613,7 +680,7 @@ export class Level {
         enemy.position.x,
         enemy.position.z,
         dropResult,
-        undefined, // currentWeapon optional
+        currentWeapon,
         this.medalSystem.getState()
       );
     }
@@ -625,12 +692,20 @@ export class Level {
   getAliveEnemyPositions(): THREE.Vector3[] {
     const positions: THREE.Vector3[] = [];
     for (const enemy of this.enemies) {
-      if (enemy.alive) positions.push(enemy.position);
+      // Only enemies that have entered the visible area — locking onto
+      // spawn-zone enemies wastes the volley.
+      if (enemy.alive && enemy.position.z > -10 && enemy.position.z < 12) {
+        positions.push(enemy.position);
+      }
     }
-    if (this.currentBoss?.alive) {
+    if (this.currentBoss?.alive && this.currentBoss.position.z > -12) {
       positions.push(this.currentBoss.position);
     }
     return positions;
+  }
+
+  getBossName(): string {
+    return this.currentBoss?.displayName ?? 'Boss';
   }
 
   isBossWarningActive(): boolean {
