@@ -69,6 +69,19 @@ export class BulletData implements Poolable {
   type = 0;
   /** Homing target position (live reference), steered toward in update. */
   target: THREE.Vector3 | null = null;
+  /** Laser beams: pass through enemies instead of dying on first hit.
+   *  Collision records every damaged target in hitTargets so each
+   *  enemy is settled at most once per projectile. */
+  pierce = false;
+  /** Targets already damaged by this piercing projectile. Keys are
+   *  enemy hitbox indices (numbers, boss included) or missile objects.
+   *  Allocated once per pooled bullet, cleared on reset. */
+  hitTargets: Set<unknown> = new Set();
+  /** Enemy homing bullets: max turn rate toward steerTarget, rad/s.
+   *  0 = flies straight. Limited so the player can dodge. */
+  steerRate = 0;
+  /** Live position reference an enemy homing bullet steers toward. */
+  steerTarget: THREE.Vector3 | null = null;
 
   reset(): void {
     this.position.set(0, 0, 0);
@@ -80,6 +93,10 @@ export class BulletData implements Poolable {
     this.owner = 'player';
     this.type = 0;
     this.target = null;
+    this.pierce = false;
+    this.hitTargets.clear();
+    this.steerRate = 0;
+    this.steerTarget = null;
     this.poolIndex = -1;
   }
 }
@@ -339,7 +356,7 @@ export class BulletManager {
   /**
    * Spawn a player bullet.
    */
-  spawnPlayerBullet(x: number, z: number, vx: number, vz: number, damage = 10, type = 0, target: THREE.Vector3 | null = null): BulletData | null {
+  spawnPlayerBullet(x: number, z: number, vx: number, vz: number, damage = 10, type = 0, target: THREE.Vector3 | null = null, pierce = false): BulletData | null {
     const bullet = this.playerPool.acquire();
     if (!bullet) return null;
     bullet.position.set(x, 0.2, z);
@@ -349,13 +366,14 @@ export class BulletManager {
     bullet.type = type;
     bullet.owner = 'player';
     bullet.target = target;
+    bullet.pierce = pierce;
     return bullet;
   }
 
   /**
    * Spawn an enemy bullet.
    */
-  spawnEnemyBullet(x: number, z: number, vx: number, vz: number, damage = 10): BulletData | null {
+  spawnEnemyBullet(x: number, z: number, vx: number, vz: number, damage = 10, steerRate = 0, steerTarget: THREE.Vector3 | null = null): BulletData | null {
     // Enforce max enemy bullet count
     if (this.enemyPool.activeCount >= BulletManager.MAX_ENEMY_BULLETS) {
       return null;
@@ -367,6 +385,8 @@ export class BulletManager {
     bullet.velocity.set(vx, 0, vz);
     bullet.damage = damage;
     bullet.owner = 'enemy';
+    bullet.steerRate = steerRate;
+    bullet.steerTarget = steerTarget;
     return bullet;
   }
 
@@ -494,6 +514,24 @@ export class BulletManager {
 
   private updatePool(pool: Pool<BulletData>, deltaTime: number): void {
     pool.forEach((bullet) => {
+      // Enemy homing bullets bend toward the player at a limited turn
+      // rate (speed preserved), so sidestepping still dodges them.
+      if (bullet.steerRate > 0 && bullet.steerTarget) {
+        const desired = BulletManager.TEMP_VEC
+          .subVectors(bullet.steerTarget, bullet.position)
+          .setY(0);
+        const speed = bullet.velocity.length();
+        if (desired.lengthSq() > 0.0001 && speed > 0) {
+          desired.normalize();
+          const current = BulletManager.TEMP_VEC_B.copy(bullet.velocity).normalize();
+          const angle = current.angleTo(desired);
+          if (angle > 0.001) {
+            const t = Math.min(1, (bullet.steerRate * deltaTime) / angle);
+            current.lerp(desired, t).normalize().multiplyScalar(speed);
+            bullet.velocity.copy(current);
+          }
+        }
+      }
       // Homing projectiles steer toward their (moving) target instead of
       // flying straight from the initial aim.
       if (bullet.target) {
@@ -519,12 +557,17 @@ export class BulletManager {
       bullet.position.z += bullet.velocity.z * deltaTime;
       bullet.age += deltaTime;
 
-      // Recycle if out of bounds or expired
-      if (
-        bullet.age >= bullet.lifetime ||
-        Math.abs(bullet.position.x) > BulletManager.BOUNDS ||
-        Math.abs(bullet.position.z) > BulletManager.BOUNDS
-      ) {
+      // Recycle if out of bounds or expired. Enemy bullets get much
+      // tighter bounds than the old ±50: slow radial/flower bullets
+      // otherwise lingered their full 5s lifetime far off-screen,
+      // holding pool slots and inflating the on-screen bullet count.
+      const outOfBounds = bullet.owner === 'enemy'
+        ? Math.abs(bullet.position.x) > 18 ||
+          bullet.position.z > 18 ||
+          bullet.position.z < -22
+        : Math.abs(bullet.position.x) > BulletManager.BOUNDS ||
+          Math.abs(bullet.position.z) > BulletManager.BOUNDS;
+      if (bullet.age >= bullet.lifetime || outOfBounds) {
         pool.release(bullet);
       }
     });

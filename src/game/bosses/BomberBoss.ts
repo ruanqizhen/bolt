@@ -8,7 +8,7 @@ import { TextureManager } from '../../systems/TextureManager';
 /**
  * BomberBoss — Level 2 Boss: Giant Transforming Bomber
  * HP: 4000, transforms between bomber and assault modes
- * Phase 1 (100%-60%): Bomber mode — carpet bombs + homing missiles
+ * Phase 1 (100%-60%): Bomber mode — carpet bombs + engine fan volleys
  * Phase 2 (60%-25%): Assault mode — rapid fan + rotating ring
  * Phase 3 (25%-0%): Berserk — all attacks combined
  */
@@ -77,8 +77,8 @@ export class BomberBoss extends Boss {
           );
         }
 
-        // Homing missiles from engines
-        if (boss.timer('homing', 2.5, dt)) {
+        // Fan volleys from both engines (aimed, not homing)
+        if (boss.timer('engineFan', 2.5, dt)) {
           const leftPos = new THREE.Vector3(boss.position.x - 2.5, 0, boss.position.z);
           const rightPos = new THREE.Vector3(boss.position.x + 2.5, 0, boss.position.z);
           this.patterns.spawnFanPattern(leftPos, playerPos, 3, 40, 5);
