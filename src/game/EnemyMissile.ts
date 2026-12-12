@@ -11,6 +11,8 @@ export class EnemyMissile implements Poolable {
   public active = false;
   public poolIndex = -1;
   public position = new THREE.Vector3();
+  /** Position before the current frame's move, for swept collision. */
+  public prevPosition = new THREE.Vector3();
   public velocity = new THREE.Vector3();
   public rotation = new THREE.Quaternion();
 
@@ -83,13 +85,17 @@ export class EnemyMissile implements Poolable {
     this.hp = this.maxHp;
     this.age = 0;
     this.position.set(0, 0, 0);
+    this.prevPosition.set(0, 0, 0);
     this.velocity.set(0, 0, 0);
+    // Undo a hit-flash that may still be showing from the previous life.
+    (this.bodyMesh.material as THREE.MeshPhongMaterial).emissive.set(0x332200);
   }
 
   spawn(pos: THREE.Vector3, dir: THREE.Vector3, speed: number, hp: number): void {
     this.active = true;
     this.mesh.visible = true;
     this.position.copy(pos);
+    this.prevPosition.copy(pos);
     // Place the mesh immediately, or the first frame renders the missile
     // at its previous death position.
     this.mesh.position.copy(pos);
@@ -139,6 +145,7 @@ export class EnemyMissile implements Poolable {
     this.velocity.normalize().multiplyScalar(this.speed);
 
     // 2. Physics step
+    this.prevPosition.copy(this.position);
     this.position.add(this.velocity.clone().multiplyScalar(deltaTime));
     this.mesh.position.copy(this.position);
     this.updateRotation();

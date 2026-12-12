@@ -42,6 +42,9 @@ function createBeamTexture(): THREE.CanvasTexture {
 export class BulletData implements Poolable {
   active = false;
   position = new THREE.Vector3();
+  /** Position at the start of the current frame's move; collision uses
+   *  the prevPosition→position segment so fast bullets can't tunnel. */
+  prevPosition = new THREE.Vector3();
   velocity = new THREE.Vector3();
   damage = 10;
   lifetime = 5; // seconds
@@ -56,6 +59,7 @@ export class BulletData implements Poolable {
 
   reset(): void {
     this.position.set(0, 0, 0);
+    this.prevPosition.set(0, 0, 0);
     this.velocity.set(0, 0, 0);
     this.damage = 10;
     this.lifetime = 5;
@@ -85,6 +89,10 @@ export class HomingBeamData implements Poolable {
     this.active = false;
     this.poolIndex = -1;
     this.age = 0;
+    this.lifetime = 0.22;
+    this.start.set(0, 0, 0);
+    this.control.set(0, 0, 0);
+    this.end.set(0, 0, 0);
   }
 }
 
@@ -296,6 +304,7 @@ export class BulletManager {
     const bullet = this.playerPool.acquire();
     if (!bullet) return null;
     bullet.position.set(x, 0.2, z);
+    bullet.prevPosition.copy(bullet.position);
     bullet.velocity.set(vx, 0, vz);
     bullet.damage = damage;
     bullet.type = type;
@@ -315,6 +324,7 @@ export class BulletManager {
     const bullet = this.enemyPool.acquire();
     if (!bullet) return null;
     bullet.position.set(x, 0.2, z);
+    bullet.prevPosition.copy(bullet.position);
     bullet.velocity.set(vx, 0, vz);
     bullet.damage = damage;
     bullet.owner = 'enemy';
@@ -461,6 +471,7 @@ export class BulletManager {
           }
         }
       }
+      bullet.prevPosition.copy(bullet.position);
       bullet.position.x += bullet.velocity.x * deltaTime;
       bullet.position.y += bullet.velocity.y * deltaTime;
       bullet.position.z += bullet.velocity.z * deltaTime;

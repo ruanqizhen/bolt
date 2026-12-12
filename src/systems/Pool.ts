@@ -45,6 +45,11 @@ export class Pool<T extends Poolable> {
     }
 
     if (item) {
+      // Reset on acquire as well as release: an item that left the active
+      // list through some other path (or was never released properly)
+      // must not come back with stale state. reset() may clear
+      // active/poolIndex, so it runs before we set them.
+      item.reset();
       item.active = true;
       item.poolIndex = this.activeItems.length;
       this.activeItems.push(item);
@@ -82,7 +87,9 @@ export class Pool<T extends Poolable> {
   }
 
   /**
-   * Get all currently active items.
+   * Get all currently active items. This is the live internal array:
+   * release() swap-removes from it, so iterate backwards (or use
+   * forEach) if the loop body can release items.
    */
   getActive(): T[] {
     return this.activeItems;
@@ -102,9 +109,15 @@ export class Pool<T extends Poolable> {
     return this.activeItems.length;
   }
 
+  /**
+   * Visit every active item. Iterates backwards so the callback may
+   * release the item it was given: release() swap-removes by moving the
+   * last element into the freed slot, and going backwards that element
+   * has already been visited, so nothing is skipped or visited twice.
+   * (Releasing some *other* item from inside the callback is not safe.)
+   */
   forEach(callback: (item: T) => void): void {
-    // Note: Iterate over a copy or from end to start if release can happen during loop
-    for (let i = 0; i < this.activeItems.length; i++) {
+    for (let i = this.activeItems.length - 1; i >= 0; i--) {
       callback(this.activeItems[i]);
     }
   }
