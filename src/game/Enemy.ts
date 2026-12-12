@@ -51,6 +51,8 @@ export class Enemy {
 
   // Attack state
   public fireTimer: number;
+  /** Drone-carrier launch timer (spawn_units AI), seconds. */
+  public spawnTimer = 0;
   private rotAngle = 0;
 
   // Visual enhancements
@@ -132,7 +134,12 @@ export class Enemy {
   /**
    * Try to fire at the given target position.
    */
-  tryFire(targetPos: THREE.Vector3, bulletManager: BulletManager, missileManager: MissileManager, deltaTime: number, difficultySpeedMult = 1.0): void {
+  /**
+   * @param fireRateMult Difficulty fire-rate multiplier (cooldowns
+   *   are divided by it).
+   * @param bulletSpeedMult Difficulty bullet/missile speed multiplier.
+   */
+  tryFire(targetPos: THREE.Vector3, bulletManager: BulletManager, missileManager: MissileManager, deltaTime: number, fireRateMult = 1.0, bulletSpeedMult = 1.0): void {
     if (this.config.attack.type === 'none') return;
 
     // Rotating attacks spin continuously at rotSpeed (deg/s), not just on
@@ -149,10 +156,10 @@ export class Enemy {
 
     if (this.fireTimer > 0) return;
     // Difficulty reduces cooldown (faster attacks)
-    this.fireTimer = this.config.attack.cooldown / difficultySpeedMult;
+    this.fireTimer = this.config.attack.cooldown / fireRateMult;
 
     const atk = this.config.attack;
-    const spd = atk.speed * difficultySpeedMult;
+    const spd = atk.speed * bulletSpeedMult;
     const dir = Enemy.TEMP_VEC_DIR.subVectors(targetPos, this.position).normalize();
 
     switch (atk.type) {
@@ -227,31 +234,50 @@ export class Enemy {
         }
         break;
 
-      case 'homing':
+      case 'homing': {
+        // Genuinely tracking bullets now (this used to be a straight
+        // spread and the `steer` config field was read by nobody):
+        // each bullet bends toward the player at `steer` rad/s —
+        // fast enough to pressure, slow enough to dodge by moving
+        // across its path. The target is the live player position.
+        const steerRate = atk.steer ?? 0.7;
         for (let i = 0; i < atk.bullets; i++) {
           const spreadAngle = (i - (atk.bullets - 1) / 2) * 0.4;
           const baseAngle = Math.atan2(dir.x, dir.z) + spreadAngle;
           bulletManager.spawnEnemyBullet(
             this.position.x, this.position.z,
             Math.sin(baseAngle) * spd,
-            Math.cos(baseAngle) * spd
+            Math.cos(baseAngle) * spd,
+            10,
+            steerRate,
+            targetPos
           );
         }
         break;
+      }
 
       case 'flower': {
+        // Rings staggered 0.09s apart: the old version spawned all
+        // rings in one frame (16x5=80 bullets per alien_core; four
+        // cores on screen dumped 320 instantly and could saturate
+        // the 600-bullet enemy pool, silently eating later attacks).
         const rings = atk.rings || 5;
         for (let r = 0; r < rings; r++) {
           const offset = THREE.MathUtils.degToRad(r * 10);
-          for (let i = 0; i < atk.bullets; i++) {
-            const angle = offset + (Math.PI * 2 * i) / atk.bullets;
-            const fspd = spd * (0.8 + r * 0.1);
-            bulletManager.spawnEnemyBullet(
-              this.position.x, this.position.z,
-              Math.sin(angle) * fspd,
-              Math.cos(angle) * fspd
-            );
-          }
+          const fspd = spd * (0.8 + r * 0.1);
+          const spawnRing = () => {
+            if (!this.alive) return;
+            for (let i = 0; i < atk.bullets; i++) {
+              const angle = offset + (Math.PI * 2 * i) / atk.bullets;
+              bulletManager.spawnEnemyBullet(
+                this.position.x, this.position.z,
+                Math.sin(angle) * fspd,
+                Math.cos(angle) * fspd
+              );
+            }
+          };
+          if (r === 0) spawnRing();
+          else GameTimer.getInstance().schedule(r * 0.09, spawnRing);
         }
         break;
       }
@@ -268,7 +294,7 @@ export class Enemy {
           missileManager.spawnMissile(
             spawnPos,
             dir, // Pass directly (normalized direction)
-            (atk.speed || 5) * difficultySpeedMult,
+            (atk.speed || 5) * bulletSpeedMult,
             20 // Missile HP
           );
         }
@@ -347,6 +373,7 @@ export class Enemy {
     this.fireTimer = config.attack.cooldown * (0.05 + Math.random() * 0.1); // Reduced initial delay
     this.aiTimer = 0;
     this.aiPhase = 0;
+    this.spawnTimer = 2.0; // first drone launch shortly after entry
     this.sineOffset = Math.random() * Math.PI * 2;
     this.rotAngle = 0;
 

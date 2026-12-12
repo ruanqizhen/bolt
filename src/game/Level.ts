@@ -64,8 +64,15 @@ export class Level {
   // Pre-allocated hitboxes to avoid per-frame allocations
   private hitboxPool: EnemyHitbox[] = [];
 
-  // Difficulty
+  // Difficulty (recomputed twice a second in update(), then handed
+  // to enemy AI, enemy fire, and the boss — see DifficultyManager)
   public difficultyManager: DifficultyManager;
+  private levelNumber = 1;
+  private difficultyTimer = 0;
+  private enemySpeedMult = 1;
+  private fireRateMult = 1;
+  private bulletSpeedMult = 1;
+  private bossIntervalMult = 1;
 
   // State
   public isComplete = false;
@@ -132,13 +139,21 @@ export class Level {
   /**
    * Load level data and reset state for a new level.
    */
-  loadLevel(levelData: LevelEvent[]): void {
+  loadLevel(levelData: LevelEvent[], levelNumber = 1): void {
+    this.levelNumber = levelNumber;
+    // Timeline compression: authored stages run 240-270s with the
+    // back half an aggressive replay of the front; scaling every
+    // event time by 0.85 brings them to ~204-230s without touching
+    // wave composition or boss sequencing (warning/boss/clear scale
+    // together, and the warning alignment below still applies).
+    const TIME_SCALE = 0.85;
     // Clone and Jitter event times for variety (±1s)
     this.events = levelData.map(ev => {
       const isBossSeq = ev.event === 'boss_warning' || ev.boss || ev.event === 'clear';
+      const t = ev.time * TIME_SCALE;
       return {
         ...ev,
-        time: isBossSeq ? ev.time : Math.max(0.1, ev.time + (Math.random() - 0.5) * 2.0)
+        time: isBossSeq ? t : Math.max(0.1, t + (Math.random() - 0.5) * 2.0)
       };
     });
     // Resort by new times to keep the while loop working
@@ -161,6 +176,8 @@ export class Level {
     this.bossWarningActive = false;
     this.powerupRainDuration = 0;
     this.ambientTimer = 10;
+    this.difficultyTimer = 0;
+    this.updateDifficulty(0);
 
     // Clear enemies
     for (const enemy of this.enemies) {
@@ -198,7 +215,13 @@ export class Level {
   ): void {
     this.elapsed += deltaTime;
 
-    const difficulty = this.difficultyManager.getDifficulty(player.score, this.elapsed);
+    // Difficulty: recompute twice a second (not per enemy per frame)
+    // and push to the boss immediately when it changes.
+    this.difficultyTimer -= deltaTime;
+    if (this.difficultyTimer <= 0) {
+      this.difficultyTimer = 0.5;
+      this.updateDifficulty(player.score);
+    }
 
     // --- Process timeline events ---
     while (this.eventIndex < this.events.length && this.events[this.eventIndex].time <= this.elapsed) {
@@ -235,14 +258,22 @@ export class Level {
 
     // --- Update enemy AI ---
     // EnemyAI already skips dead enemies; no per-frame filter array.
-    this.enemyAI.update(this.enemies, player.position, deltaTime);
+    this.enemyAI.update(this.enemies, player.position, deltaTime, this.enemySpeedMult);
 
     // --- Update enemies ---
     for (const enemy of this.enemies) {
       if (!enemy.alive) continue;
 
       enemy.mesh.position.copy(enemy.position);
-      enemy.tryFire(player.position, this.bulletManager, this.missileManager, deltaTime);
+      enemy.tryFire(player.position, this.bulletManager, this.missileManager, deltaTime, this.fireRateMult, this.bulletSpeedMult);
+      // Drone carriers launch scout drones on a timer.
+      if (enemy.config.ai === 'spawn_units' && enemy.canFire()) {
+        enemy.spawnTimer -= deltaTime;
+        if (enemy.spawnTimer <= 0) {
+          enemy.spawnTimer = 3.5;
+          this.launchCarrierDrones(enemy);
+        }
+      }
       enemy.updateVisuals(deltaTime);
 
       // Off-screen cleanup
@@ -344,7 +375,8 @@ export class Level {
         if (this.audio) {
           this.playSfxAt('hit', hit.bullet.position.x, hit.bullet.position.z);
         }
-        this.bulletManager.releaseBullet(hit.bullet);
+        // Piercing laser projectiles fly on through the target.
+        if (!hit.bullet.pierce) this.bulletManager.releaseBullet(hit.bullet);
         if (!this.currentBoss.alive && !this.bossDefeated) {
           this.onBossKilled(player);
         }
@@ -359,7 +391,7 @@ export class Level {
       if (this.audio) {
         this.playSfxAt('hit', hit.bullet.position.x, hit.bullet.position.z);
       }
-      this.bulletManager.releaseBullet(hit.bullet);
+      if (!hit.bullet.pierce) this.bulletManager.releaseBullet(hit.bullet);
 
       if (enemy.takeDamage(hit.bullet.damage)) {
         this.onEnemyKilled(enemy, player, weaponFactory.currentType);
@@ -372,7 +404,7 @@ export class Level {
       if (this.audio) {
         this.playSfxAt('hit', hit.bullet.position.x, hit.bullet.position.z);
       }
-      this.bulletManager.releaseBullet(hit.bullet);
+      if (!hit.bullet.pierce) this.bulletManager.releaseBullet(hit.bullet);
 
       if (hit.missile.takeDamage(hit.bullet.damage)) {
         // Missile destroyed!
@@ -585,7 +617,47 @@ export class Level {
         console.warn(`[Level] Unknown boss: ${bossId}`);
         return;
     }
+    this.currentBoss.setDifficulty(this.bossIntervalMult, this.bulletSpeedMult);
     this.scene.add(this.currentBoss.mesh);
+  }
+
+  /** Recompute difficulty multipliers and push them to the boss. */
+  private updateDifficulty(score: number): void {
+    const difficulty = this.difficultyManager.getDifficulty(
+      this.levelNumber, this.elapsed, score
+    );
+    this.enemySpeedMult = this.difficultyManager.getEnemySpeedMult(difficulty);
+    this.fireRateMult = this.difficultyManager.getFireRateMult(difficulty);
+    this.bulletSpeedMult = this.difficultyManager.getBulletSpeedMult(difficulty);
+    this.bossIntervalMult = this.difficultyManager.getBossIntervalMult(difficulty);
+    this.currentBoss?.setDifficulty(this.bossIntervalMult, this.bulletSpeedMult);
+  }
+
+  /**
+   * Drone carrier launch: two scout drones from its flanks, capped
+   * so several carriers can't flood the screen (or the enemy pool).
+   */
+  private launchCarrierDrones(carrier: Enemy): void {
+    const scoutConfig = this.configMap.get('scout_drone');
+    if (!scoutConfig) return;
+    let aliveTotal = 0;
+    let aliveScouts = 0;
+    for (const e of this.enemies) {
+      if (!e.alive) continue;
+      aliveTotal++;
+      if (e.config.id === 'scout_drone') aliveScouts++;
+    }
+    if (aliveScouts >= 12 || aliveTotal >= Level.ENEMY_POOL_SIZE - 4) return;
+
+    for (const side of [-1.4, 1.4]) {
+      const drone = this.enemies.find(e => !e.alive);
+      if (!drone) return;
+      drone.reset(scoutConfig);
+      const x = THREE.MathUtils.clamp(carrier.position.x + side, -7, 7);
+      drone.position.set(x, 0, carrier.position.z + 0.8);
+      drone.startX = x;
+      drone.spawnTime = this.elapsed;
+    }
   }
 
   /** Trigger a sudden ambush of 1-3 scouts or 1 fighter */

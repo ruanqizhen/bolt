@@ -56,6 +56,14 @@ export class Boss {
   /** Difficulty-driven interval multiplier (lower = faster attacks). Set externally by Level. */
   public difficultyIntervalMult = 1.0;
 
+  /** Apply difficulty multipliers: attack interval for timers and
+   *  bullet speed for every pattern this boss fires. Called by Level
+   *  on spawn and whenever difficulty is recomputed. */
+  setDifficulty(intervalMult: number, bulletSpeedMult: number): void {
+    this.difficultyIntervalMult = intervalMult;
+    this.patterns.speedMult = bulletSpeedMult;
+  }
+
   constructor(
     hp: number,
     score: number,

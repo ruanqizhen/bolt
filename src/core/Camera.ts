@@ -62,7 +62,7 @@ export class Camera {
    */
   getVisibleSize(): { width: number; height: number } {
     // matrixWorld may not have been updated yet if this is called
-    // before the first render (e.g. ViewBounds construction).
+    // before the first render.
     this.camera.updateMatrixWorld();
 
     let minX = Infinity;
@@ -99,6 +99,43 @@ export class Camera {
     }
 
     return { width: maxX - minX, height: maxZ - minZ };
+  }
+
+  /**
+   * Exact visible ground trapezoid at y=0: z range plus the visible
+   * half-width at the far (top) and near (bottom) edges. The tilt
+   * makes the far edge wider (half-width ~10.0 at z~-16.6) than the
+   * near edge (~7.8 at z~12.9), and the z range is asymmetric
+   * around 0 — so a symmetric ±half clamp derived from
+   * getVisibleSize() let the player slide past the bottom edge and
+   * off the sides near the bottom. Player interpolates the
+   * half-width by z instead.
+   */
+  getGroundBounds(): { top: number; bottom: number; halfWidthTop: number; halfWidthBottom: number } {
+    this.camera.updateMatrixWorld();
+    const hits: { x: number; z: number }[] = [];
+    for (const ndcX of [-1, 1]) {
+      for (const ndcY of [-1, 1]) {
+        this.cornerRay.set(ndcX, ndcY, 0.5).unproject(this.camera);
+        this.cornerDir.copy(this.cornerRay).sub(this.camera.position);
+        if (this.cornerDir.y >= 0) continue;
+        const t = -this.camera.position.y / this.cornerDir.y;
+        hits.push({
+          x: this.camera.position.x + this.cornerDir.x * t,
+          z: this.camera.position.z + this.cornerDir.z * t,
+        });
+      }
+    }
+    if (hits.length < 4) {
+      // Fallback (shouldn't happen with the fixed tilt/FOV).
+      const { width, height } = this.getVisibleSize();
+      return { top: -height / 2, bottom: height / 2, halfWidthTop: width / 2, halfWidthBottom: width / 2 };
+    }
+    const top = Math.min(...hits.map(h => h.z));
+    const bottom = Math.max(...hits.map(h => h.z));
+    const halfWidthTop = Math.max(...hits.filter(h => h.z === top).map(h => Math.abs(h.x)));
+    const halfWidthBottom = Math.max(...hits.filter(h => h.z === bottom).map(h => Math.abs(h.x)));
+    return { top, bottom, halfWidthTop, halfWidthBottom };
   }
 
   dispose(): void {

@@ -40,7 +40,9 @@ export class EnemyAI {
           enemy.position.z += EnemyAI.SCROLL_SPEED * dt;
           break;
         case 'spawn_units':
-          this.updateLinear(enemy, dt * 0.5, difficultySpeedMult);
+          // Drone carrier: patrol sweep while Level periodically
+          // launches scout drones from it.
+          this.updatePatrol(enemy, dt, difficultySpeedMult);
           break;
       }
     }

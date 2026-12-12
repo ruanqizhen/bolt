@@ -298,7 +298,10 @@ export class ProceduralBackgroundGenerator {
         void main() {
           vUv = uv;
           vec3 pos = position;
-          pos.z -= 0.2;
+          // Local +z is world +y (rotation.x = -PI/2): lift the lake
+          // to y=-1.60, above the forest base (-1.85). This used to
+          // be pos.z -= 0.2, sinking it to -1.95 under the forest.
+          pos.z += 0.15;
           vPosition = pos;
           gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(pos, 1.0);
         }

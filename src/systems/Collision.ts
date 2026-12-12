@@ -13,11 +13,12 @@ export interface CollisionResult {
   playerHitBullet: BulletData | null;
   /** The missile that hit the player, if any (so it can be removed) */
   playerHitMissile: EnemyMissile | null;
-  /** Bullets that hit enemies (at most one hit per bullet) */
+  /** Bullets that hit enemies (one hit per normal bullet; a piercing
+   *  bullet may appear once per enemy along its path) */
   bulletHits: Array<{ bullet: BulletData; enemyIndex: number }>;
   /** Player collided with an enemy body */
   playerEnemyCollision: number | null;
-  /** Bullets that hit missiles (at most one hit per bullet) */
+  /** Bullets that hit missiles (same piercing rule as bulletHits) */
   missileHits: Array<{ bullet: BulletData; missile: EnemyMissile }>;
 }
 
@@ -76,9 +77,10 @@ function segmentCircleT(
  * cost more than it saved — and it silently missed large-radius targets
  * whose centre sat in a neighbouring quadrant, letting bullets pass
  * through the edge of a boss. All bullet tests are swept
- * (segment vs circle) so nothing tunnels at low frame rates, and each
- * player bullet registers at most one hit: the first target along its
- * path.
+ * (segment vs circle) so nothing tunnels at low frame rates. Each
+ * normal player bullet registers at most one hit (the first target
+ * along its path); piercing laser projectiles register every target
+ * along their path, each at most once per projectile.
  */
 export class CollisionSystem {
   /** Radius added to a target's radius for player bullets. */
@@ -131,14 +133,46 @@ export class CollisionSystem {
       if (missile.active) this.missileScratch.push(missile);
     }
 
-    // 1. Player bullets vs enemies + missiles. Each bullet hits at most
-    //    one target — the first one along its swept path.
+    // 1. Player bullets vs enemies + missiles. A normal bullet hits at
+    //    most one target — the first one along its swept path. A
+    //    piercing bullet (laser) hits every target along its path,
+    //    each at most once over its whole flight (hitTargets), and is
+    //    not consumed.
     for (const bullet of playerBullets) {
       if (!bullet.active) continue;
       const ax = bullet.prevPosition.x;
       const az = bullet.prevPosition.z;
       const bx = bullet.position.x;
       const bz = bullet.position.z;
+
+      if (bullet.pierce) {
+        for (const i of this.enemyScratch) {
+          if (bullet.hitTargets.has(i)) continue;
+          const enemy = enemies[i];
+          const t = segmentCircleT(
+            ax, az, bx, bz,
+            enemy.position.x, enemy.position.z,
+            enemy.radius + CollisionSystem.BULLET_RADIUS
+          );
+          if (t >= 0) {
+            bullet.hitTargets.add(i);
+            result.bulletHits.push({ bullet, enemyIndex: i });
+          }
+        }
+        for (const missile of this.missileScratch) {
+          if (bullet.hitTargets.has(missile)) continue;
+          const t = segmentCircleT(
+            ax, az, bx, bz,
+            missile.position.x, missile.position.z,
+            CollisionSystem.MISSILE_TARGET_RADIUS + CollisionSystem.BULLET_RADIUS
+          );
+          if (t >= 0) {
+            bullet.hitTargets.add(missile);
+            result.missileHits.push({ bullet, missile });
+          }
+        }
+        continue;
+      }
 
       let bestT = Infinity;
       let bestEnemy = -1;

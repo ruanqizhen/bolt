@@ -177,12 +177,21 @@ export class Player {
       this.position.z += dragDelta.dy * sensitivityZ;
     }
 
-    // Clamp to bounds
-    const bounds = camera.getVisibleSize();
-    const halfW = bounds.width * 0.45;
-    const halfH = bounds.height * 0.45;
+    // Clamp to the visible ground trapezoid (the tilt makes it
+    // asymmetric: z in ~[-16.6, 12.9], wider at the top). The old
+    // symmetric ±0.45*size clamp overshot the bottom edge and the
+    // sides near the bottom. Margin keeps the ship sprite on screen.
+    const bounds = camera.getGroundBounds();
+    const margin = 0.7;
+    // Upward reach stays at the old clamp's ~-13.2 (the visible top
+    // edge at -16.6 is the enemy spawn zone, not player space);
+    // only the bottom/side overshoot is fixed.
+    this.position.z = THREE.MathUtils.clamp(
+      this.position.z, Math.max(bounds.top + margin, -13.2), bounds.bottom - margin
+    );
+    const zFrac = (this.position.z - bounds.top) / (bounds.bottom - bounds.top);
+    const halfW = THREE.MathUtils.lerp(bounds.halfWidthTop, bounds.halfWidthBottom, zFrac) - margin;
     this.position.x = THREE.MathUtils.clamp(this.position.x, -halfW, halfW);
-    this.position.z = THREE.MathUtils.clamp(this.position.z, -halfH, halfH);
 
     // Tilt when moving laterally (keyboard or mouse/touch drag)
     const dragTilt = dragDelta ? THREE.MathUtils.clamp(-dragDelta.dx * 0.008, -0.5, 0.5) : 0;

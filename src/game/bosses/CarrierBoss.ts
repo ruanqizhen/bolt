@@ -7,9 +7,10 @@ import { TextureManager } from '../../systems/TextureManager';
 
 /**
  * CarrierBoss — Level 3 Boss: Giant Aircraft Carrier
- * HP: 6000, with destructible sub-targets (4 AA turrets + 2 missile launchers)
- * Phase 1 (100%-50%): Sub-targets active, radial + fan attacks
- * Phase 2 (50%-0%): Core exposed, flower patterns + sniper barrage
+ * HP: 6000. (An earlier design had destructible sub-targets; that
+ * was never implemented — the whole hull is one hitbox.)
+ * Phase 1 (100%-50%): radial bursts + side fan attacks
+ * Phase 2 (50%-0%): flower patterns, sniper barrage, rotating ring
  */
 export class CarrierBoss extends Boss {
   private rotAngle = 0;

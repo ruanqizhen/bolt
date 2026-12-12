@@ -3,9 +3,17 @@ import { Weapon, WeaponType } from './WeaponFactory';
 import { BulletManager } from '../Bullet';
 
 /**
- * HomingLaserWeapon — Purple weapon with auto-tracking multi-target capability.
- * Fires homing projectiles that track the nearest enemy positions.
- * Level 1 = 1 target, Level 8 = 5 targets.
+ * HomingLaserWeapon — Purple weapon: auto-tracking multi-target.
+ * Best at clearing scattered small fry (no aiming, hits are near
+ * guaranteed); single-target DPS is deliberately below vulcan/laser
+ * but no longer a scratch: level 1 = 120 DPS, level 4 = 240,
+ * level 8 = 467 (old: ~53 DPS per target at every level).
+ *
+ * When there are fewer enemies than projectiles, the extra
+ * projectiles pile onto the same targets (round-robin over the
+ * nearest-first list) instead of flying off into empty space — that
+ * is what makes the level-8 boss fight ~467 DPS rather than one
+ * projectile's worth.
  */
 export class HomingLaserWeapon implements Weapon {
   readonly type: WeaponType = 'homing';
@@ -17,10 +25,19 @@ export class HomingLaserWeapon implements Weapon {
   private static readonly TEMP_VEC_SPAWN = new THREE.Vector3();
   private static readonly FIRE_RATE = 0.15;
   private static readonly BULLET_SPEED = 80;
-  private static readonly DAMAGE = 8;
 
   /** Number of homing projectiles per level */
   private static readonly TARGETS_PER_LEVEL = [1, 1, 2, 2, 3, 3, 4, 5];
+  /** Damage per projectile per level (total DPS still grows because
+   *  projectile count grows faster than per-hit damage shrinks). */
+  private static readonly DAMAGE_PER_LEVEL = [18, 19, 17, 18, 16, 17, 15, 14];
+
+  /** Total DPS if every projectile hits (e.g. all piled on a boss). */
+  static dpsAtLevel(level: number): number {
+    const i = Math.min(Math.max(level, 1), 8) - 1;
+    return (HomingLaserWeapon.TARGETS_PER_LEVEL[i] * HomingLaserWeapon.DAMAGE_PER_LEVEL[i])
+      / HomingLaserWeapon.FIRE_RATE;
+  }
 
   /** Enemy positions to target — set externally each frame */
   public enemyPositions: THREE.Vector3[] = [];
@@ -30,7 +47,9 @@ export class HomingLaserWeapon implements Weapon {
 
     this.cooldown = HomingLaserWeapon.FIRE_RATE;
 
-    const targetCount = HomingLaserWeapon.TARGETS_PER_LEVEL[Math.min(this.level - 1, 7)];
+    const levelIndex = Math.min(this.level - 1, 7);
+    const targetCount = HomingLaserWeapon.TARGETS_PER_LEVEL[levelIndex];
+    const damage = HomingLaserWeapon.DAMAGE_PER_LEVEL[levelIndex];
 
     // Sort enemies by distance to player
     const sorted = [...this.enemyPositions]
@@ -42,9 +61,10 @@ export class HomingLaserWeapon implements Weapon {
       let vz = -HomingLaserWeapon.BULLET_SPEED;
       let targetPos: THREE.Vector3 | null = null;
 
-      if (i < sorted.length) {
-        // Aim toward the target
-        targetPos = sorted[i].pos;
+      if (sorted.length > 0) {
+        // Round-robin: extra projectiles share the nearest targets
+        // instead of wasting the volley when targets are scarce.
+        targetPos = sorted[i % sorted.length].pos;
         const dir = HomingLaserWeapon.TEMP_VEC_DIR
           .subVectors(targetPos, playerPos)
           .normalize();
@@ -80,9 +100,9 @@ export class HomingLaserWeapon implements Weapon {
         spawnZ,
         vx,
         vz,
-        HomingLaserWeapon.DAMAGE,
+        damage,
         2,
-        i < sorted.length ? targetPos : null
+        sorted.length > 0 ? targetPos : null
       );
     }
 

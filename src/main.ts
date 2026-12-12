@@ -312,7 +312,7 @@ class Game {
 
   private startLevel(levelNum: number): void {
     const data = levelDataMap[levelNum - 1] || levelDataMap[0];
-    this.level.loadLevel(data as any);
+    this.level.loadLevel(data as any, levelNum);
     this.player.position.set(0, 0, 5);
 
     const levelEl = document.getElementById('hud-level');
