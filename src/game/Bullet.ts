@@ -2,6 +2,41 @@ import * as THREE from 'three';
 import { Pool, Poolable } from '../systems/Pool';
 
 /**
+ * Code-drawn beam texture: white-hot capsule core fading to
+ * transparent edges and tail, tinted by the material colour.
+ * Head of the beam is at the top of the texture (v=1).
+ */
+function createBeamTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 128;
+  const g = canvas.getContext('2d')!;
+  // soft outer falloff
+  let gr = g.createRadialGradient(32, 44, 2, 32, 64, 62);
+  gr.addColorStop(0, 'rgba(255,255,255,0.85)');
+  gr.addColorStop(0.45, 'rgba(255,255,255,0.35)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 128);
+  // capsule core, tapered tail
+  gr = g.createLinearGradient(0, 6, 0, 124);
+  gr.addColorStop(0, 'rgba(255,255,255,1)');
+  gr.addColorStop(0.55, 'rgba(255,255,255,0.9)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr;
+  g.beginPath();
+  g.moveTo(32, 4);
+  g.quadraticCurveTo(43, 22, 41, 58);
+  g.quadraticCurveTo(39, 96, 32, 124);
+  g.quadraticCurveTo(25, 96, 23, 58);
+  g.quadraticCurveTo(21, 22, 32, 4);
+  g.fill();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
  * A single bullet instance (data only, rendering is batched via InstancedMesh).
  */
 export class BulletData implements Poolable {
@@ -155,10 +190,11 @@ export class BulletManager {
     scene.add(this.homingMesh);
 
     // Vulcan bullets — hot glowing tracer rounds
-    const vGeom = new THREE.PlaneGeometry(0.12, 0.5);
+    const vGeom = new THREE.PlaneGeometry(0.24, 0.66);
     vGeom.rotateX(-Math.PI / 2);
     const vMat = new THREE.MeshBasicMaterial({
       color: 0xff5588,
+      map: createBeamTexture(),
       transparent: true,
       opacity: 0.95,
       blending: THREE.AdditiveBlending,
@@ -171,10 +207,11 @@ export class BulletManager {
     scene.add(this.vulcanMesh);
 
     // Vulcan glow halo (wider, dimmer layer behind each tracer)
-    const vGlowGeom = new THREE.PlaneGeometry(0.3, 0.7);
+    const vGlowGeom = new THREE.PlaneGeometry(0.46, 0.88);
     vGlowGeom.rotateX(-Math.PI / 2);
     const vGlowMat = new THREE.MeshBasicMaterial({
       color: 0xff2266,
+      map: createBeamTexture(),
       transparent: true,
       opacity: 0.35,
       blending: THREE.AdditiveBlending,
@@ -187,10 +224,11 @@ export class BulletManager {
     scene.add(this.vulcanGlowMesh);
 
     // Laser — white-hot inner core
-    const lCoreGeom = new THREE.PlaneGeometry(0.15, 1.4);
+    const lCoreGeom = new THREE.PlaneGeometry(0.32, 1.55);
     lCoreGeom.rotateX(-Math.PI / 2);
     const lCoreMat = new THREE.MeshBasicMaterial({
       color: 0xccddff,
+      map: createBeamTexture(),
       transparent: true,
       opacity: 0.95,
       blending: THREE.AdditiveBlending,
@@ -203,10 +241,11 @@ export class BulletManager {
     scene.add(this.laserMesh);
 
     // Laser — blue outer sheath (wider glow)
-    const lSheathGeom = new THREE.PlaneGeometry(0.5, 1.6);
+    const lSheathGeom = new THREE.PlaneGeometry(0.7, 1.8);
     lSheathGeom.rotateX(-Math.PI / 2);
     const lSheathMat = new THREE.MeshBasicMaterial({
       color: 0x0055ff,
+      map: createBeamTexture(),
       transparent: true,
       opacity: 0.4,
       blending: THREE.AdditiveBlending,
