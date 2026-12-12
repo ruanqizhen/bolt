@@ -2,6 +2,14 @@ import * as THREE from 'three';
 import { TextureManager } from '../systems/TextureManager';
 import { ProceduralBackgroundGenerator } from './ProceduralBackgroundGenerator';
 
+/** Wrap a scrolling texture offset into [0, 1). Offsets otherwise grow
+ *  without bound over a long session and lose float precision in the
+ *  shader (visible as texture jitter). Safe here because every repeat
+ *  count is an integer, so offset+1 samples identically. */
+function wrapOffset(x: number): number {
+  return ((x % 1) + 1) % 1;
+}
+
 /**
  * GameScene — Manages the Three.js scene, multi-layer parallax scrolling,
  * and lighting setup for the 2.5D shooter.
@@ -40,6 +48,18 @@ export class GameScene {
   public sunLight!: THREE.DirectionalLight;
   public ambientLight!: THREE.AmbientLight;
 
+  // Fixed pool of explosion point lights, created once and reused.
+  // Adding/removing lights per explosion changes the scene's light
+  // count, which forces Three.js to recompile every lit material's
+  // shader — a classic hitch source. Intensity 0 = idle.
+  private explosionLights: {
+    light: THREE.PointLight;
+    age: number;      // seconds since spawn; >= duration when idle
+    peak: number;     // intensity at spawn
+  }[] = [];
+  private static readonly EXPLOSION_LIGHT_COUNT = 4;
+  private static readonly EXPLOSION_LIGHT_DURATION = 0.3; // seconds
+
   constructor() {
     this.scene = new THREE.Scene();
     // Dark background color
@@ -57,28 +77,41 @@ export class GameScene {
   }
 
   private setupLighting(): void {
+    // Lights also enable layer 1 so the selective-bloom pass (camera
+    // narrowed to layer 1) is lit the same as the main pass; without
+    // this, lit materials on layer 1 render black there and produce
+    // no glow. Lights aren't drawn, so this can't double-draw.
+    // (No shadow config: nothing casts and the ground is
+    // MeshBasicMaterial, which can't receive — see Renderer.)
     // Ambient base - normal lighting (doesn't affect MeshBasicMaterial enemies)
     this.ambientLight = new THREE.AmbientLight(0x445588, 0.5);
+    this.ambientLight.layers.enable(1);
     this.scene.add(this.ambientLight);
 
     // Directional sun light
     this.sunLight = new THREE.DirectionalLight(0xffeedd, 1.5);
     this.sunLight.position.set(5, 20, 10);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
-    this.sunLight.shadow.camera.near = 0.5;
-    this.sunLight.shadow.camera.far = 80;
-    this.sunLight.shadow.camera.left = -20;
-    this.sunLight.shadow.camera.right = 20;
-    this.sunLight.shadow.camera.top = 20;
-    this.sunLight.shadow.camera.bottom = -20;
+    this.sunLight.layers.enable(1);
     this.scene.add(this.sunLight);
 
     // Rim light for dramatic effect
     const rimLight = new THREE.DirectionalLight(0x6688ff, 0.5);
     rimLight.position.set(-10, 5, -10);
+    rimLight.layers.enable(1);
     this.scene.add(rimLight);
+
+    // Explosion light pool: always in the scene, intensity 0 when
+    // idle, so the light count (and shader programs) never changes.
+    for (let i = 0; i < GameScene.EXPLOSION_LIGHT_COUNT; i++) {
+      const light = new THREE.PointLight(0xff6600, 0, 15);
+      light.layers.enable(1);
+      this.scene.add(light);
+      this.explosionLights.push({
+        light,
+        age: GameScene.EXPLOSION_LIGHT_DURATION,
+        peak: 0,
+      });
+    }
   }
 
   private createStarfield(): void {
@@ -87,7 +120,6 @@ export class GameScene {
     const starCount = 2000;
     const positions = new Float32Array(starCount * 3);
     const colors = new Float32Array(starCount * 3);
-    const sizes = new Float32Array(starCount);
 
     for (let i = 0; i < starCount; i++) {
       positions[i * 3] = (Math.random() - 0.5) * 200;
@@ -112,13 +144,12 @@ export class GameScene {
         colors[i * 3 + 1] = 0.9;
         colors[i * 3 + 2] = 0.7;
       }
-
-      sizes[i] = Math.random() * 2 + 0.5;
     }
 
     starGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     starGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    starGeometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+    // No per-star 'size' attribute: PointsMaterial has a single size
+    // and ignores it, so it was dead data uploaded to the GPU.
 
     const starMaterial = new THREE.PointsMaterial({
       size: 0.5,
@@ -196,13 +227,22 @@ export class GameScene {
           vUv = uv * 4.0 + uTextureOffset;
           vec4 modelPosition = modelMatrix * vec4(position, 1.0);
 
-          // More complex wave displacement (3 layers with non-harmonic frequencies)
-          float wave1 = sin(modelPosition.x * 0.6 + modelPosition.y * 0.4 + uTime * 1.8) * 0.35;
-          float wave2 = sin(modelPosition.x * -0.4 + modelPosition.y * 0.9 + uTime * 2.2) * 0.3;
-          float wave3 = sin(modelPosition.x * 0.9 - modelPosition.y * 0.3 + uTime * 1.2) * 0.25;
+          // modelPosition is world space (modelMatrix already applied),
+          // so the ground plane spans x/z and up is +y — the mesh's
+          // rotation.x = -PI/2 is baked into modelMatrix. Phase must
+          // vary over x/z (world y is the constant plane height), and
+          // displacement goes on y. The old code phased on .y (constant
+          // → 1D stripes) and displaced .z (sideways, not up).
+          // Wave displacement (3 layers with non-harmonic frequencies)
+          float wave1 = sin(modelPosition.x * 0.6 + modelPosition.z * 0.4 + uTime * 1.8) * 0.35;
+          float wave2 = sin(modelPosition.x * -0.4 + modelPosition.z * 0.9 + uTime * 2.2) * 0.3;
+          float wave3 = sin(modelPosition.x * 0.9 - modelPosition.z * 0.3 + uTime * 1.2) * 0.25;
           float elevation = wave1 + wave2 + wave3;
 
-          modelPosition.z += elevation; // z is up due to rotation.x = -PI/2
+          // Scale to a max of ~0.3 world units of vertical swell;
+          // vElevation keeps the unscaled value the fragment shader's
+          // depth/foam thresholds were tuned against.
+          modelPosition.y += elevation * 0.33;
           vElevation = elevation;
 
           gl_Position = projectionMatrix * viewMatrix * modelPosition;
@@ -244,7 +284,6 @@ export class GameScene {
     this.groundPlane = new THREE.Mesh(groundGeom, this.groundMat);
     this.groundPlane.rotation.x = -Math.PI / 2;
     this.groundPlane.position.y = -2;
-    this.groundPlane.receiveShadow = true;
     this.scene.add(this.groundPlane);
   }
 
@@ -360,7 +399,9 @@ export class GameScene {
     this.time += deltaTime;
 
     if (this.currentEnv === 'land') {
-      this.groundTexture.offset.y += this.groundSpeed * deltaTime * 0.05;
+      this.groundTexture.offset.y = wrapOffset(
+        this.groundTexture.offset.y + this.groundSpeed * deltaTime * 0.05
+      );
 
       // Update procedural background (forests and lakes) with same scroll
       if (this.bgGenerator) {
@@ -370,13 +411,24 @@ export class GameScene {
       this.oceanMat.uniforms.uTime.value = this.time;
       
       // Also scroll the ocean texture if it exists
-      this.oceanMat.uniforms.uTextureOffset.value.y += this.groundSpeed * deltaTime * 0.05;
+      const oceanOffset = this.oceanMat.uniforms.uTextureOffset.value;
+      oceanOffset.y = wrapOffset(oceanOffset.y + this.groundSpeed * deltaTime * 0.05);
     }
 
     // Cloud scrolling (half speed of ground, adjusted for 2x2 repeat vs 4x4 ground)
     if (this.cloudTexture) {
-      this.cloudScrollAccum += (this.cloudSpeed * 2) * deltaTime * 0.05;
+      this.cloudScrollAccum = wrapOffset(
+        this.cloudScrollAccum + (this.cloudSpeed * 2) * deltaTime * 0.05
+      );
       this.cloudTexture.offset.y = this.cloudScrollAccum;
+    }
+
+    // Decay pooled explosion lights (was: one rAF loop per explosion)
+    for (const entry of this.explosionLights) {
+      if (entry.age >= GameScene.EXPLOSION_LIGHT_DURATION) continue;
+      entry.age += deltaTime;
+      const t = Math.min(entry.age / GameScene.EXPLOSION_LIGHT_DURATION, 1);
+      entry.light.intensity = entry.peak * (1 - t);
     }
 
     // Twinkle stars
@@ -404,35 +456,59 @@ export class GameScene {
   }
 
   /**
-   * Create a temporary explosion point light.
+   * Flash a temporary explosion point light (fades over 0.3s in
+   * update()). Reuses the fixed pool from setupLighting; if all
+   * lights are busy, steals the oldest (most faded) one.
    */
   spawnExplosionLight(position: THREE.Vector3, color = 0xff6600, intensity = 3): void {
-    const light = new THREE.PointLight(color, intensity, 15);
-    light.position.copy(position);
-    this.scene.add(light);
-
-    // Fade out over 0.3s
-    const startTime = performance.now();
-    const decay = () => {
-      const elapsed = (performance.now() - startTime) / 1000;
-      if (elapsed >= 0.3) {
-        this.scene.remove(light);
-        light.dispose();
-        return;
-      }
-      light.intensity = intensity * (1 - elapsed / 0.3);
-      requestAnimationFrame(decay);
-    };
-    requestAnimationFrame(decay);
+    let entry = this.explosionLights.find(
+      (e) => e.age >= GameScene.EXPLOSION_LIGHT_DURATION
+    );
+    if (!entry) {
+      entry = this.explosionLights.reduce((oldest, e) =>
+        e.age > oldest.age ? e : oldest
+      );
+    }
+    entry.light.color.setHex(color);
+    entry.light.position.copy(position);
+    entry.light.intensity = intensity;
+    entry.peak = intensity;
+    entry.age = 0;
   }
 
   dispose(): void {
-    this.groundTexture.dispose();
-    this.cloudTexture.dispose();
     if (this.bgGenerator) {
       this.bgGenerator.dispose();
       this.bgGenerator = null;
     }
+
+    // Release GPU resources for everything in the scene.
+    // scene.clear() alone only detaches objects; geometries and
+    // material programs stay allocated. Textures are NOT disposed
+    // here: the ground/ocean maps are TextureManager's shared cache
+    // entries (still referenced by its cache and other materials),
+    // and disposing them would break the next scene. The one
+    // texture this class owns outright is the cloud canvas.
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    this.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.geometry) geometries.add(mesh.geometry);
+      if (mesh.material) {
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of mats) materials.add(mat);
+      }
+      const light = obj as THREE.Light;
+      if (light.isLight) light.dispose();
+    });
+    // Ocean material may not be the ground plane's current material.
+    materials.add(this.groundMat);
+    materials.add(this.oceanMat);
+    for (const geometry of geometries) geometry.dispose();
+    for (const material of materials) material.dispose();
+
+    this.cloudTexture.dispose();
+    this.explosionLights = [];
     this.scene.clear();
   }
 }

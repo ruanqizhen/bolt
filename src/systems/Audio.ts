@@ -57,6 +57,26 @@ export class AudioManager {
   private sfxVolume = 0.4;
   private bgmVolume = 0.15;
 
+  // Cached decaying-noise buffers, one per explosion size tier (plus
+  // 'bomb'). Filling up to 1.5s of samples per explosion was a
+  // per-kill main-thread hitch; per-play variation now comes from
+  // playbackRate / gain / filter randomization instead.
+  private noiseBuffers = new Map<string, AudioBuffer>();
+
+  private getNoiseBuffer(key: string, duration: number, decay: number): AudioBuffer {
+    let buffer = this.noiseBuffers.get(key);
+    if (!buffer) {
+      const bufferSize = Math.floor(this.ctx!.sampleRate * duration);
+      buffer = this.ctx!.createBuffer(1, bufferSize, this.ctx!.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * decay));
+      }
+      this.noiseBuffers.set(key, buffer);
+    }
+    return buffer;
+  }
+
   public muted = false;
 
   // BGM presets
@@ -277,21 +297,14 @@ export class AudioManager {
 
   private playExplosion(time: number, output: AudioNode, size: 'small' | 'medium' | 'large' | 'boss'): void {
     const duration = size === 'boss' ? 1.5 : size === 'large' ? 0.8 : size === 'medium' ? 0.5 : 0.3;
-    const bufferSize = this.ctx!.sampleRate * duration;
-    const buffer = this.ctx!.createBuffer(1, bufferSize, this.ctx!.sampleRate);
-    const data = buffer.getChannelData(0);
+    const decay = size === 'boss' ? 0.3 : size === 'large' ? 0.2 : 0.15;
 
     // Add randomization to make each explosion sound unique (±10% pitch/duration feel)
     const rand = 1.0 + (Math.random() - 0.5) * 0.2;
-    const decay = (size === 'boss' ? 0.3 : size === 'large' ? 0.2 : 0.15) * rand;
-    
-    for (let i = 0; i < bufferSize; i++) {
-      // Exponentially decaying white noise
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * decay));
-    }
 
     const noise = this.ctx!.createBufferSource();
-    noise.buffer = buffer;
+    noise.buffer = this.getNoiseBuffer(size, duration, decay);
+    noise.playbackRate.value = rand;
 
     const gain = this.ctx!.createGain();
     const baseGain = size === 'boss' ? 0.6 : size === 'large' ? 0.45 : size === 'medium' ? 0.3 : 0.2;
@@ -365,16 +378,9 @@ export class AudioManager {
   private playBomb(time: number, output: AudioNode): void {
     // Deep rumble with shockwave effect
     const duration = 1.2;
-    const bufferSize = this.ctx!.sampleRate * duration;
-    const buffer = this.ctx!.createBuffer(1, bufferSize, this.ctx!.sampleRate);
-    const data = buffer.getChannelData(0);
-
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.3));
-    }
 
     const noise = this.ctx!.createBufferSource();
-    noise.buffer = buffer;
+    noise.buffer = this.getNoiseBuffer('bomb', duration, 0.3);
 
     const gain = this.ctx!.createGain();
     gain.gain.setValueAtTime(0.5, time);
@@ -593,10 +599,12 @@ export class AudioManager {
     this.bgmPlaying = true;
     this.bgmSuspended = false;
 
-    // Fade in
+    // Fade in. bgmVolume (default 0.15) scales the preset volume, so
+    // per-preset differences (boss louder) are preserved.
     this.bgmGain.gain.cancelScheduledValues(this.ctx.currentTime);
     this.bgmGain.gain.setValueAtTime(this.bgmGain.gain.value, this.ctx.currentTime);
-    this.bgmGain.gain.linearRampToValueAtTime(config.volume, this.ctx.currentTime + 1.0);
+    this.bgmGain.gain.linearRampToValueAtTime(
+      config.volume * (this.bgmVolume / 0.15), this.ctx.currentTime + 1.0);
 
     const playLoop = () => {
       if (!this.bgmPlaying || !this.ctx || !this.bgmGain) return;
@@ -763,7 +771,16 @@ export class AudioManager {
 
   setBgmVolume(volume: number): void {
     this.bgmVolume = Math.max(0, Math.min(1, volume));
-    // Will affect next BGM start
+    // Apply live if music is playing; startBGM picks it up otherwise.
+    if (this.bgmPlaying && this.ctx && this.bgmGain && this.currentBgmId) {
+      const config = this.bgmPresets[this.currentBgmId];
+      if (config) {
+        this.bgmGain.gain.cancelScheduledValues(this.ctx.currentTime);
+        this.bgmGain.gain.setValueAtTime(this.bgmGain.gain.value, this.ctx.currentTime);
+        this.bgmGain.gain.linearRampToValueAtTime(
+          config.volume * (this.bgmVolume / 0.15), this.ctx.currentTime + 0.1);
+      }
+    }
   }
 
   dispose(): void {
@@ -771,6 +788,7 @@ export class AudioManager {
     if (this.bgmFadeTimer) clearTimeout(this.bgmFadeTimer);
     if (this.bgmCleanupTimer) clearTimeout(this.bgmCleanupTimer);
     this.cancelTransitionTimer();
+    this.noiseBuffers.clear();
     this.ctx?.close();
   }
 }

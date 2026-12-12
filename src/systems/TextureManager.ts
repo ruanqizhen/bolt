@@ -10,6 +10,8 @@ import { SPRITE_KEYS, paintSprite } from './SpritePainter';
 export class TextureManager {
   private cache = new Map<string, THREE.Texture>();
   private static instance: TextureManager;
+  /** Anisotropy cap for ground/background textures (1 = off). */
+  private maxAnisotropy = 1;
 
   static getInstance(): TextureManager {
     if (!TextureManager.instance) {
@@ -24,7 +26,26 @@ export class TextureManager {
    */
   async preloadAll(): Promise<void> {
     for (const key of SPRITE_KEYS) {
-      this.cache.set(key, this.createTexture(key));
+      // Skip already-cached textures: overwriting would leak the old
+      // GPU texture (never disposed) on repeat calls.
+      if (!this.cache.has(key)) {
+        this.cache.set(key, this.createTexture(key));
+      }
+    }
+  }
+
+  /**
+   * Set the anisotropy cap (e.g. renderer.capabilities.getMaxAnisotropy()).
+   * Applies to ground/background textures ('bg/...'), both already
+   * cached and created later; sprites are billboards and don't need it.
+   */
+  setMaxAnisotropy(value: number): void {
+    this.maxAnisotropy = Math.max(1, value);
+    for (const [key, texture] of this.cache) {
+      if (key.startsWith('bg/') && texture.anisotropy !== this.maxAnisotropy) {
+        texture.anisotropy = this.maxAnisotropy;
+        texture.needsUpdate = true;
+      }
     }
   }
 
@@ -35,12 +56,16 @@ export class TextureManager {
       return this.createFallbackTexture();
     }
     const texture = new THREE.CanvasTexture(canvas);
-    texture.minFilter = THREE.LinearFilter;
+    // LinearMipmapLinear so the generated mipmaps are actually used
+    // (plain LinearFilter minification shimmers at grazing angles).
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
     texture.magFilter = THREE.LinearFilter;
     texture.generateMipmaps = true;
     // Apply sRGB to everything except backgrounds
     if (!key.startsWith('bg/')) {
       texture.colorSpace = THREE.SRGBColorSpace;
+    } else {
+      texture.anisotropy = this.maxAnisotropy;
     }
     return texture;
   }
@@ -65,6 +90,7 @@ export class TextureManager {
     ctx.fillText('MISSING', 32, 36);
 
     const texture = new THREE.CanvasTexture(canvas);
+    // Nearest on purpose: the MISSING checker must stay crisp.
     texture.minFilter = THREE.NearestFilter;
     texture.magFilter = THREE.NearestFilter;
     return texture;

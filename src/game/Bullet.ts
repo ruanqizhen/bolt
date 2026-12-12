@@ -37,6 +37,19 @@ function createBeamTexture(): THREE.CanvasTexture {
 }
 
 /**
+ * Lay a beam plane flat with its white-hot head toward local +Z.
+ * The texture head is at canvas top → v=1 → plane +Y. rotateX(-PI/2)
+ * lays the plane flat (normal +Y) but sends +Y to -Z, so the head
+ * would trail: dummy.lookAt() points local +Z along the velocity.
+ * The extra rotateY(PI) flips head to +Z while keeping the normal up
+ * (the texture is left-right symmetric, so mirroring is invisible).
+ */
+function orientBeamGeometry(geom: THREE.PlaneGeometry): void {
+  geom.rotateX(-Math.PI / 2);
+  geom.rotateY(Math.PI);
+}
+
+/**
  * A single bullet instance (data only, rendering is batched via InstancedMesh).
  */
 export class BulletData implements Poolable {
@@ -120,6 +133,13 @@ export class BulletManager {
   private homingAlphaAttr: THREE.InstancedBufferAttribute;
 
   private dummy = new THREE.Object3D();
+  private scene: THREE.Scene;
+  /** One beam texture shared by all four beam materials (was: one
+   *  identical canvas texture generated per material). Owned here and
+   *  disposed exactly once in dispose(); a rebuilt BulletManager
+   *  creates a fresh one, so there is no use-after-dispose. */
+  private beamTexture: THREE.CanvasTexture;
+  private disposed = false;
   private static readonly TEMP_VEC = new THREE.Vector3();
   private static readonly TEMP_VEC_B = new THREE.Vector3();
   private static readonly TEMP_VEC_C = new THREE.Vector3();
@@ -132,6 +152,9 @@ export class BulletManager {
   private static readonly BOUNDS = 50;
 
   constructor(scene: THREE.Scene) {
+    this.scene = scene;
+    this.beamTexture = createBeamTexture();
+
     // Create pools
     this.playerPool = new Pool<BulletData>(
       () => new BulletData(),
@@ -186,12 +209,16 @@ export class BulletManager {
     });
     this.homingMesh = new THREE.InstancedMesh(hGeom, hMat, 20);
     this.homingMesh.frustumCulled = false;
+    this.homingMesh.count = 0;
     this.homingMesh.layers.enable(1);
-    
+
     this.homingStartAttr = new THREE.InstancedBufferAttribute(new Float32Array(20 * 3), 3);
     this.homingControlAttr = new THREE.InstancedBufferAttribute(new Float32Array(20 * 3), 3);
     this.homingEndAttr = new THREE.InstancedBufferAttribute(new Float32Array(20 * 3), 3);
     this.homingAlphaAttr = new THREE.InstancedBufferAttribute(new Float32Array(20), 1);
+    for (const attr of [this.homingStartAttr, this.homingControlAttr, this.homingEndAttr, this.homingAlphaAttr]) {
+      attr.setUsage(THREE.DynamicDrawUsage);
+    }
     
     hGeom.setAttribute('iStart', this.homingStartAttr);
     hGeom.setAttribute('iControl', this.homingControlAttr);
@@ -202,10 +229,10 @@ export class BulletManager {
 
     // Vulcan bullets — hot glowing tracer rounds
     const vGeom = new THREE.PlaneGeometry(0.24, 0.66);
-    vGeom.rotateX(-Math.PI / 2);
+    orientBeamGeometry(vGeom);
     const vMat = new THREE.MeshBasicMaterial({
       color: 0xff5588,
-      map: createBeamTexture(),
+      map: this.beamTexture,
       transparent: true,
       opacity: 0.95,
       blending: THREE.AdditiveBlending,
@@ -215,14 +242,16 @@ export class BulletManager {
     this.vulcanMesh = new THREE.InstancedMesh(vGeom, vMat, BulletManager.PLAYER_POOL_SIZE);
     this.vulcanMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.vulcanMesh.frustumCulled = false;
+    this.vulcanMesh.count = 0;
+    this.vulcanMesh.layers.enable(1); // bloom
     scene.add(this.vulcanMesh);
 
     // Vulcan glow halo (wider, dimmer layer behind each tracer)
     const vGlowGeom = new THREE.PlaneGeometry(0.46, 0.88);
-    vGlowGeom.rotateX(-Math.PI / 2);
+    orientBeamGeometry(vGlowGeom);
     const vGlowMat = new THREE.MeshBasicMaterial({
       color: 0xff2266,
-      map: createBeamTexture(),
+      map: this.beamTexture,
       transparent: true,
       opacity: 0.35,
       blending: THREE.AdditiveBlending,
@@ -232,14 +261,16 @@ export class BulletManager {
     this.vulcanGlowMesh = new THREE.InstancedMesh(vGlowGeom, vGlowMat, BulletManager.PLAYER_POOL_SIZE);
     this.vulcanGlowMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.vulcanGlowMesh.frustumCulled = false;
+    this.vulcanGlowMesh.count = 0;
+    this.vulcanGlowMesh.layers.enable(1); // bloom
     scene.add(this.vulcanGlowMesh);
 
     // Laser — white-hot inner core
     const lCoreGeom = new THREE.PlaneGeometry(0.32, 1.55);
-    lCoreGeom.rotateX(-Math.PI / 2);
+    orientBeamGeometry(lCoreGeom);
     const lCoreMat = new THREE.MeshBasicMaterial({
       color: 0xccddff,
-      map: createBeamTexture(),
+      map: this.beamTexture,
       transparent: true,
       opacity: 0.95,
       blending: THREE.AdditiveBlending,
@@ -249,14 +280,16 @@ export class BulletManager {
     this.laserMesh = new THREE.InstancedMesh(lCoreGeom, lCoreMat, BulletManager.PLAYER_POOL_SIZE);
     this.laserMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.laserMesh.frustumCulled = false;
+    this.laserMesh.count = 0;
+    this.laserMesh.layers.enable(1); // bloom
     scene.add(this.laserMesh);
 
     // Laser — blue outer sheath (wider glow)
     const lSheathGeom = new THREE.PlaneGeometry(0.7, 1.8);
-    lSheathGeom.rotateX(-Math.PI / 2);
+    orientBeamGeometry(lSheathGeom);
     const lSheathMat = new THREE.MeshBasicMaterial({
       color: 0x0055ff,
-      map: createBeamTexture(),
+      map: this.beamTexture,
       transparent: true,
       opacity: 0.4,
       blending: THREE.AdditiveBlending,
@@ -266,6 +299,8 @@ export class BulletManager {
     this.laserGlowMesh = new THREE.InstancedMesh(lSheathGeom, lSheathMat, BulletManager.PLAYER_POOL_SIZE);
     this.laserGlowMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.laserGlowMesh.frustumCulled = false;
+    this.laserGlowMesh.count = 0;
+    this.laserGlowMesh.layers.enable(1); // bloom
     scene.add(this.laserGlowMesh);
 
     // Enemy bullets — smooth glowing orbs
@@ -280,6 +315,8 @@ export class BulletManager {
     this.enemyBulletMesh = new THREE.InstancedMesh(eGeom, eMat, BulletManager.ENEMY_POOL_SIZE);
     this.enemyBulletMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.enemyBulletMesh.frustumCulled = false;
+    this.enemyBulletMesh.count = 0;
+    this.enemyBulletMesh.layers.enable(1); // bloom
     scene.add(this.enemyBulletMesh);
 
     // Enemy bullet glow halos (larger, dimmer)
@@ -294,6 +331,8 @@ export class BulletManager {
     this.enemyGlowMesh = new THREE.InstancedMesh(eGlowGeom, eGlowMat, BulletManager.ENEMY_POOL_SIZE);
     this.enemyGlowMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.enemyGlowMesh.frustumCulled = false;
+    this.enemyGlowMesh.count = 0;
+    this.enemyGlowMesh.layers.enable(1); // bloom
     scene.add(this.enemyGlowMesh);
   }
 
@@ -355,15 +394,17 @@ export class BulletManager {
       hIdx++;
     });
     
-    // Hide unused homing instances
-    for (let i = hIdx; i < 20; i++) {
-      this.homingAlphaAttr.setX(i, 0);
-    }
+    // Only the first hIdx instances are drawn; upload just that prefix
+    // (updateRanges are in array elements) and skip the upload entirely
+    // when no beams are active.
     this.homingMesh.count = hIdx;
-    this.homingStartAttr.needsUpdate = true;
-    this.homingControlAttr.needsUpdate = true;
-    this.homingEndAttr.needsUpdate = true;
-    this.homingAlphaAttr.needsUpdate = true;
+    for (const attr of [this.homingStartAttr, this.homingControlAttr, this.homingEndAttr, this.homingAlphaAttr]) {
+      attr.clearUpdateRanges();
+      if (hIdx > 0) {
+        attr.addUpdateRange(0, hIdx * attr.itemSize);
+        attr.needsUpdate = true;
+      }
+    }
     
     // Separate player bullets by type for rendering
     let vIdx = 0, lIdx = 0;
@@ -414,17 +455,18 @@ export class BulletManager {
   }
 
   private finalizeMesh(mesh: THREE.InstancedMesh, activeCount: number): void {
-    // Hide unused instances
-    for (let i = activeCount; i < mesh.count; i++) {
-      this.dummy.position.set(0, -100, 0);
-      this.dummy.scale.set(0, 0, 0);
-      this.dummy.updateMatrix();
-      mesh.setMatrixAt(i, this.dummy.matrix);
-    }
-    this.dummy.scale.set(1, 1, 1);
-    
-    mesh.instanceMatrix.needsUpdate = true;
+    // Instances past activeCount are not drawn (mesh.count), so no
+    // zeroing pass is needed. Upload only the active prefix: in three
+    // r173, needsUpdate bumps the attribute version and the renderer
+    // uploads only the updateRanges (in array elements, 16 floats per
+    // instance matrix) when any are set, clearing them afterwards.
     mesh.count = activeCount;
+    const attr = mesh.instanceMatrix;
+    attr.clearUpdateRanges();
+    if (activeCount > 0) {
+      attr.addUpdateRange(0, activeCount * 16);
+      attr.needsUpdate = true;
+    }
   }
 
   /**
@@ -529,21 +571,30 @@ export class BulletManager {
   }
 
   dispose(): void {
-    this.vulcanMesh.geometry.dispose();
-    (this.vulcanMesh.material as THREE.Material).dispose();
-    this.vulcanGlowMesh.geometry.dispose();
-    (this.vulcanGlowMesh.material as THREE.Material).dispose();
-    this.laserMesh.geometry.dispose();
-    (this.laserMesh.material as THREE.Material).dispose();
-    this.laserGlowMesh.geometry.dispose();
-    (this.laserGlowMesh.material as THREE.Material).dispose();
-    this.enemyBulletMesh.geometry.dispose();
-    (this.enemyBulletMesh.material as THREE.Material).dispose();
-    this.enemyGlowMesh.geometry.dispose();
-    (this.enemyGlowMesh.material as THREE.Material).dispose();
-    
-    this.homingMesh.geometry.dispose();
-    (this.homingMesh.material as THREE.Material).dispose();
+    if (this.disposed) return;
+    this.disposed = true;
+    const meshes = [
+      this.vulcanMesh,
+      this.vulcanGlowMesh,
+      this.laserMesh,
+      this.laserGlowMesh,
+      this.enemyBulletMesh,
+      this.enemyGlowMesh,
+      this.homingMesh,
+    ];
+    for (const mesh of meshes) {
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
+      const material = mesh.material as THREE.MeshBasicMaterial;
+      // The beam materials share this.beamTexture; dispose it once
+      // below rather than once per material. Any other map (none
+      // today) is owned by its material and disposed with it.
+      if (material.map && material.map !== this.beamTexture) {
+        material.map.dispose();
+      }
+      material.dispose();
+    }
+    this.beamTexture.dispose();
   }
 }
 
