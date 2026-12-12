@@ -586,6 +586,24 @@ function rng(seed: number): () => number {
   };
 }
 
+/**
+ * Draw a scatter element plus its ±512 wrap copies, so the 512x512
+ * background tiles seamlessly (repeat 4x4). Only copies whose centre
+ * is within `r` of the tile are drawn, so interior elements cost one
+ * draw. `fn(dx, dy)` must draw the element offset by (dx, dy) using
+ * values captured before the call — never call rand() inside fn, or
+ * each copy would differ and the seam would remain.
+ */
+function wrapped(x: number, y: number, r: number, fn: (dx: number, dy: number) => void): void {
+  for (const dx of [-512, 0, 512]) {
+    if (x + dx < -r || x + dx > 512 + r) continue;
+    for (const dy of [-512, 0, 512]) {
+      if (y + dy < -r || y + dy > 512 + r) continue;
+      fn(dx, dy);
+    }
+  }
+}
+
 function drawFarmland(g: Ctx): void {
   // aerial farmland: green field grid with roads and tree lines
   const rand = rng(12345);
@@ -604,44 +622,51 @@ function drawFarmland(g: Ctx): void {
         if (horizontal) g.fillRect(x * cell + 2, y * cell + i, cell - 4, 2);
         else g.fillRect(x * cell + i, y * cell + 2, 2, cell - 4);
       }
-      // speckle
+      // speckle (wrapped: edge cells can spill past the tile border)
       for (let i = 0; i < 26; i++) {
+        const sx = x * cell + rand() * cell, sy = y * cell + rand() * cell;
         g.fillStyle = rand() < 0.5 ? 'rgba(255,255,220,0.05)' : 'rgba(0,0,0,0.16)';
-        g.fillRect(x * cell + rand() * cell, y * cell + rand() * cell, 2.4, 2.4);
+        wrapped(sx, sy, 3, (dx, dy) => g.fillRect(sx + dx, sy + dy, 2.4, 2.4));
       }
     }
   }
   // roads (diagonal, wraps for tiling)
   g.strokeStyle = 'rgba(170,160,130,0.34)';
   g.lineWidth = 5;
-  [-512, 0, 512].forEach(off => {
+  // Wrap in both axes: the diagonals cross the top/bottom edges too.
+  [-512, 0, 512].forEach(dx => [-512, 0, 512].forEach(dy => {
     g.beginPath();
-    g.moveTo(off - 40, 552);
-    g.lineTo(off + 300, -40);
+    g.moveTo(dx - 40, dy + 552);
+    g.lineTo(dx + 300, dy - 40);
     g.stroke();
     g.beginPath();
-    g.moveTo(off + 140, 552);
-    g.lineTo(off + 470, -40);
+    g.moveTo(dx + 140, dy + 552);
+    g.lineTo(dx + 470, dy - 40);
     g.stroke();
-  });
+  }));
   // tree clusters along field edges
   for (let i = 0; i < 240; i++) {
     const x = Math.floor(rand() * 8) * cell + (rand() < 0.5 ? rand() * 8 : cell - rand() * 8);
     const y = rand() * 512;
+    const r = 2.6 + rand() * 3.4;
     g.fillStyle = 'rgba(16,36,14,0.8)';
-    g.beginPath();
-    g.arc(x, y, 2.6 + rand() * 3.4, 0, Math.PI * 2);
-    g.fill();
+    wrapped(x, y, r, (dx, dy) => {
+      g.beginPath();
+      g.arc(x + dx, y + dy, r, 0, Math.PI * 2);
+      g.fill();
+    });
   }
 }
 
 function drawDesert(g: Ctx): void {
   // brown rocky desert terrain with ridges and dry washes
   const rand = rng(67890);
-  const base = g.createLinearGradient(0, 0, 512, 512);
+  // Vertical gradient with matching ends, so it tiles (the old
+  // diagonal gradient mismatched at every seam).
+  const base = g.createLinearGradient(0, 0, 0, 512);
   base.addColorStop(0, '#8a5a34');
   base.addColorStop(0.5, '#7a4c28');
-  base.addColorStop(1, '#8f6038');
+  base.addColorStop(1, '#8a5a34');
   g.fillStyle = base;
   g.fillRect(0, 0, 512, 512);
   // large soft tonal patches (drawn wrapped for tiling)
@@ -656,54 +681,73 @@ function drawDesert(g: Ctx): void {
       g.fillRect(x + dx - r, y + dy - r, r * 2, r * 2);
     }));
   }
-  // rocky speckle
+  // rocky speckle (wrapped at the edges)
   for (let i = 0; i < 5200; i++) {
     const x = rand() * 512, y = rand() * 512;
+    const w = 1.8 + rand() * 2.6, h = 1.4 + rand() * 2;
     g.fillStyle = rand() < 0.5 ? 'rgba(52,30,14,0.5)' : 'rgba(214,164,104,0.45)';
-    g.fillRect(x, y, 1.8 + rand() * 2.6, 1.4 + rand() * 2);
+    wrapped(x, y, 5, (dx, dy) => g.fillRect(x + dx, y + dy, w, h));
   }
-  // ridge lines
+  // ridge lines (points fixed first, then drawn wrapped)
   for (let i = 0; i < 26; i++) {
     let x = rand() * 512, y = rand() * 512;
-    g.strokeStyle = 'rgba(58,34,16,0.55)';
-    g.lineWidth = 2.2;
-    g.beginPath();
-    g.moveTo(x, y);
+    const pts: [number, number][] = [[x, y]];
     for (let s = 0; s < 7; s++) {
       x += (rand() - 0.3) * 56;
       y += (rand() - 0.5) * 44;
-      g.lineTo(x, y);
+      pts.push([x, y]);
     }
-    g.stroke();
-    g.strokeStyle = 'rgba(226,178,118,0.4)';
-    g.lineWidth = 1.2;
-    g.stroke();
+    // Bounding-box centre/radius decides which wrap copies are needed.
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const r = Math.max(Math.max(...xs) - Math.min(...xs),
+                       Math.max(...ys) - Math.min(...ys)) / 2 + 3;
+    wrapped(cx, cy, r, (dx, dy) => {
+      const trace = () => {
+        g.beginPath();
+        g.moveTo(pts[0][0] + dx, pts[0][1] + dy);
+        for (let s = 1; s < pts.length; s++) g.lineTo(pts[s][0] + dx, pts[s][1] + dy);
+      };
+      trace();
+      g.strokeStyle = 'rgba(58,34,16,0.55)';
+      g.lineWidth = 2.2;
+      g.stroke();
+      trace();
+      g.strokeStyle = 'rgba(226,178,118,0.4)';
+      g.lineWidth = 1.2;
+      g.stroke();
+    });
   }
   // dry washes
   g.strokeStyle = 'rgba(216,172,112,0.30)';
   g.lineWidth = 3;
-  [-512, 0, 512].forEach(off => {
+  [-512, 0, 512].forEach(dx => [-512, 0, 512].forEach(dy => {
     g.beginPath();
-    g.moveTo(off + 60, 532);
-    g.bezierCurveTo(off + 180, 380, off + 120, 220, off + 280, -20);
+    g.moveTo(dx + 60, dy + 532);
+    g.bezierCurveTo(dx + 180, dy + 380, dx + 120, dy + 220, dx + 280, dy - 20);
     g.stroke();
-  });
+  }));
 }
 
 function drawOcean(g: Ctx): void {
   // deep blue ocean with wave speckles
   const rand = rng(24680);
   const base = g.createLinearGradient(0, 0, 0, 512);
+  // Matching ends so the gradient tiles vertically.
   base.addColorStop(0, '#16265c');
-  base.addColorStop(0.55, '#101e4c');
-  base.addColorStop(1, '#0c183e');
+  base.addColorStop(0.5, '#0c183e');
+  base.addColorStop(1, '#16265c');
   g.fillStyle = base;
   g.fillRect(0, 0, 512, 512);
   for (let i = 0; i < 34; i++) {
     const x = rand() * 512, y = rand() * 512, r = 50 + rand() * 130;
+    // Colour chosen once, outside the wrap loop — picking it inside
+    // gave each of the 9 copies a different colour (visible seams).
+    const colour = rand() < 0.5 ? 'rgba(40,70,150,0.28)' : 'rgba(6,12,36,0.3)';
     [-512, 0, 512].forEach(dx => [-512, 0, 512].forEach(dy => {
       const gr = g.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, r);
-      gr.addColorStop(0, rand() < 0.5 ? 'rgba(40,70,150,0.28)' : 'rgba(6,12,36,0.3)');
+      gr.addColorStop(0, colour);
       gr.addColorStop(1, 'rgba(0,0,0,0)');
       g.fillStyle = gr;
       g.fillRect(x + dx - r, y + dy - r, r * 2, r * 2);
@@ -715,10 +759,12 @@ function drawOcean(g: Ctx): void {
     const len = 3 + rand() * 7;
     g.strokeStyle = `rgba(170,205,255,${0.10 + rand() * 0.30})`;
     g.lineWidth = 1.1;
-    g.beginPath();
-    g.moveTo(x, y);
-    g.lineTo(x + len * 0.55, y + len);
-    g.stroke();
+    wrapped(x, y, len + 2, (dx, dy) => {
+      g.beginPath();
+      g.moveTo(x + dx, y + dy);
+      g.lineTo(x + dx + len * 0.55, y + dy + len);
+      g.stroke();
+    });
   }
 }
 

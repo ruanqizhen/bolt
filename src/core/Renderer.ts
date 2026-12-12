@@ -1,11 +1,12 @@
 import * as THREE from 'three';
+import { TextureManager } from '../systems/TextureManager';
 
 /** Fixed game area aspect ratio: 10 wide × 16 tall */
 export const GAME_ASPECT = 10 / 16; // 0.625
 
 /**
- * Renderer — Initializes Three.js WebGL renderer with shadow support,
- * anti-aliasing, and responsive resize handling.
+ * Renderer — Initializes Three.js WebGL renderer with
+ * anti-aliasing (via post-processing) and responsive resize handling.
  * Enforces a fixed 10:16 aspect ratio with black letterboxing.
  */
 export class Renderer {
@@ -22,15 +23,25 @@ export class Renderer {
       antialias: false, // Disabled for post-processing
       alpha: false,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
+      // No screenshot/readback of the WebGL canvas anywhere (the title
+      // gallery's toDataURL uses its own 2D sprite canvases), so don't
+      // pay the preserveDrawingBuffer cost.
+      preserveDrawingBuffer: false,
     });
 
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // No shadow casters and the ground is MeshBasicMaterial (cannot
+    // receive shadows), so shadow maps would only burn fill rate.
+    this.renderer.shadowMap.enabled = false;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.8;
     this.renderer.setClearColor(0x000000, 1);
+
+    // Let shared textures use anisotropic filtering (ground plane is
+    // viewed at a grazing angle). Max anisotropy is a device property,
+    // so setting it once here is enough; resize doesn't change it.
+    TextureManager.getInstance().setMaxAnisotropy(
+      this.renderer.capabilities.getMaxAnisotropy()
+    );
 
     this.updateSize();
     window.addEventListener('resize', this.onResize);
@@ -61,9 +72,12 @@ export class Renderer {
   private updateSize(): void {
     const { width, height } = this.getGameSize();
 
-    // Resize the renderer to the game area
-    this.renderer.setSize(width, height);
+    // Pixel ratio first: setSize multiplies by the current ratio, so
+    // setting it afterwards would leave the drawing buffer at the old
+    // DPR until the next resize. PostProcessor.resize (registered
+    // after this listener) then syncs the composers to the new ratio.
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(width, height);
 
     // Position the container centered (CSS handles the centering,
     // but we set explicit width/height on the container)

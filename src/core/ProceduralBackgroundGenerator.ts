@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 
+/** Wrap a scrolling texture offset into [0, 1) so it can't grow
+ *  without bound and lose float precision in the shader. Safe
+ *  because the texture repeat (4) is an integer. */
+function wrapOffset(x: number): number {
+  return ((x % 1) + 1) % 1;
+}
+
 /**
  * ProceduralBackgroundGenerator — Creates random forests and lakes
  * on the ground terrain using shader-based procedural generation.
@@ -12,7 +19,6 @@ export class ProceduralBackgroundGenerator {
   private lakeMesh!: THREE.Mesh;
   private time = 0;
   private seed = Math.random() * 1000;
-  private scrollOffset = 0;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -213,7 +219,12 @@ export class ProceduralBackgroundGenerator {
         void main() {
           vUv = uv;
           vec3 pos = position;
-          pos.z += aHeight * 0.5;
+          // Local +z is world +y (rotation.x = -PI/2). Clamp the lift
+          // so vertices stay above the ground (y=-2) and below the
+          // cloud layer (y=-1.5): mesh sits at y=-1.85, so the lift
+          // range [0.02, 0.3] puts vertices at y in [-1.83, -1.55].
+          // Unclamped aHeight * 0.5 reached [-0.25, 0.4] (y -2.1..-1.45).
+          pos.z += clamp(aHeight * 0.5, 0.02, 0.3);
           vPosition = pos;
           gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(pos, 1.0);
         }
@@ -318,8 +329,12 @@ export class ProceduralBackgroundGenerator {
           sparkle = sparkle * 0.3 + 0.35; // Reduced contrast
           sparkle *= lakeMask.a * 0.5; // More subtle
 
-          // Mix deep and shallow based on mask intensity
-          float depthMix = lakeMask.r;
+          // Mix deep and shallow based on mask intensity.
+          // The painted mask's red channel is only ~0.06 (lake body,
+          // rgb 15,35,65) to ~0.10 (inner shallows, rgb 25,55,95),
+          // so using it raw pinned depthMix near 0 and the whole lake
+          // rendered at the deep color. Normalize that range to 0..1.
+          float depthMix = clamp((lakeMask.r - 0.05) / 0.06, 0.0, 1.0);
           vec3 baseColor = mix(uColorDeep, uColorShallow, depthMix);
 
           // Add subtle sparkle highlights (low intensity)
@@ -346,7 +361,7 @@ export class ProceduralBackgroundGenerator {
     const scrollAmount = groundScrollSpeed * deltaTime * 0.05;
     
     if (this.forestTexture) {
-      this.forestTexture.offset.y += scrollAmount;
+      this.forestTexture.offset.y = wrapOffset(this.forestTexture.offset.y + scrollAmount);
       // Also update shader uniform for forest
       if (this.forestMesh) {
         const forestMat = this.forestMesh.material as THREE.ShaderMaterial;
@@ -355,7 +370,7 @@ export class ProceduralBackgroundGenerator {
     }
     
     if (this.lakeTexture) {
-      this.lakeTexture.offset.y += scrollAmount;
+      this.lakeTexture.offset.y = wrapOffset(this.lakeTexture.offset.y + scrollAmount);
       // Also update shader uniform for lake
       if (this.lakeMesh) {
         const lakeMat = this.lakeMesh.material as THREE.ShaderMaterial;
@@ -385,11 +400,18 @@ export class ProceduralBackgroundGenerator {
       this.lakeMesh.geometry.dispose();
     }
 
-    // Generate new random textures
+    // Dispose the old canvas textures before generateTextures()
+    // overwrites the fields — otherwise their GPU allocations leak
+    // on every regenerate.
+    this.forestTexture.dispose();
+    this.lakeTexture.dispose();
+
+    // Generate new random textures (same layer order as constructor:
+    // lake first, forest on top)
     this.seed = Math.random() * 1000;
     this.generateTextures();
-    this.createForestLayer();
     this.createLakeLayer();
+    this.createForestLayer();
   }
 
   dispose(): void {

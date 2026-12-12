@@ -179,16 +179,37 @@ const PRESET_CONFIG: Record<ParticlePreset, {
   },
 };
 
+interface ShockwaveRing {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+  age: number;
+  life: number;
+  startRadius: number;
+  endRadius: number;
+  opacity: number;
+  active: boolean;
+}
+
 export class ParticleSystem {
   private particles: Particle[] = [];
+  /** Stack of indices into `particles` that are currently inactive. */
+  private freeList: number[] = [];
   private mesh: THREE.InstancedMesh;
   private dummy = new THREE.Object3D();
   private colorAttr: THREE.InstancedBufferAttribute;
   private static readonly MAX_PARTICLES = 4000;
-  private static readonly TEMP_VEC = new THREE.Vector3();
+  private static readonly MAX_SHOCKWAVE_RINGS = 16;
+  /** Rings lie on the gameplay plane, just below bullets (y=0.2) and
+   *  particles (y≈0.25–1), well above the ground (y=-2) / clouds (y=-1.5). */
+  private static readonly SHOCKWAVE_Y = 0.12;
   private particleTexture: THREE.CanvasTexture;
+  private scene: THREE.Scene;
+  private rings: ShockwaveRing[] = [];
+  private ringGeometry: THREE.RingGeometry;
+  private disposed = false;
 
   constructor(scene: THREE.Scene) {
+    this.scene = scene;
     this.particleTexture = createParticleTexture();
 
     const geom = new THREE.PlaneGeometry(1, 1);
@@ -204,10 +225,15 @@ export class ParticleSystem {
     this.mesh = new THREE.InstancedMesh(geom, mat, ParticleSystem.MAX_PARTICLES);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
+    // Nothing to draw until the first update() fills instance slots;
+    // otherwise the default count would render MAX_PARTICLES identity
+    // matrices stacked at the origin.
+    this.mesh.count = 0;
 
     // Per-instance color
     const colors = new Float32Array(ParticleSystem.MAX_PARTICLES * 3);
     this.colorAttr = new THREE.InstancedBufferAttribute(colors, 3);
+    this.colorAttr.setUsage(THREE.DynamicDrawUsage);
     this.mesh.instanceColor = this.colorAttr;
 
     // Enable both layer 0 (default) and layer 1 (bloom)
@@ -216,7 +242,39 @@ export class ParticleSystem {
 
     scene.add(this.mesh);
 
-    // Pre-allocate particles
+    // Shockwave ring pool: unit ring (outer radius 1) scaled per instance.
+    // RingGeometry lies in XY; rotation.x=-PI/2 lays it flat on XZ facing up.
+    this.ringGeometry = new THREE.RingGeometry(0.88, 1, 64);
+    for (let i = 0; i < ParticleSystem.MAX_SHOCKWAVE_RINGS; i++) {
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+      });
+      const ringMesh = new THREE.Mesh(this.ringGeometry, ringMat);
+      ringMesh.rotation.x = -Math.PI / 2;
+      ringMesh.position.y = ParticleSystem.SHOCKWAVE_Y;
+      ringMesh.frustumCulled = false;
+      ringMesh.visible = false;
+      ringMesh.layers.enable(1); // bloom, like the particles
+      scene.add(ringMesh);
+      this.rings.push({
+        mesh: ringMesh,
+        material: ringMat,
+        age: 0,
+        life: 1,
+        startRadius: 0,
+        endRadius: 1,
+        opacity: 0.85,
+        active: false,
+      });
+    }
+
+    // Pre-allocate particles; free list starts with every index
+    // (pushed in reverse so pop() hands them out in order).
     for (let i = 0; i < ParticleSystem.MAX_PARTICLES; i++) {
       this.particles.push({
         position: new THREE.Vector3(),
@@ -226,10 +284,13 @@ export class ParticleSystem {
         color: new THREE.Color(),
         size: 0.1,
         active: false,
-        poolIndex: -1,
+        poolIndex: i,
         rotation: 0,
         rotationSpeed: 0,
       });
+    }
+    for (let i = ParticleSystem.MAX_PARTICLES - 1; i >= 0; i--) {
+      this.freeList.push(i);
     }
   }
 
@@ -238,6 +299,19 @@ export class ParticleSystem {
    */
   emit(preset: ParticlePreset, x: number, y: number, z: number): void {
     const config = PRESET_CONFIG[preset];
+
+    // A shockwave is an expanding ring, not a point particle.
+    if (preset === 'shockwave') {
+      this.spawnShockwave(x, z, {
+        color: config.colors[0],
+        // Preset speed 20 over life 0.4 would reach radius 8; half of
+        // that reads as a ring rather than a screen-wide flash.
+        endRadius: config.speed * config.life * 0.55,
+        life: config.life,
+        opacity: 0.85,
+      });
+      return;
+    }
 
     for (let i = 0; i < config.count; i++) {
       const p = this.acquireParticle();
@@ -298,10 +372,18 @@ export class ParticleSystem {
       p.active = true;
     }
     
-    // Shockwave rings (game-loop driven)
+    // Shockwave rings (game-loop driven), scaled by tier: medium
+    // reaches radius ~4.2, large ~5.3, massive ~6.3. Successive rings
+    // are slower, wider and more orange than the white-hot first one.
+    const ringColors = [0xffffff, 0xffcc66, 0xff8833];
     for (let s = 0; s < config.shockwaveCount; s++) {
       GameTimer.getInstance().schedule(s * 0.08, () => {
-        this.emit('shockwave', x, y, z);
+        this.spawnShockwave(x, z, {
+          color: ringColors[Math.min(s, ringColors.length - 1)],
+          endRadius: config.speed * 0.35 * (1 + s * 0.15),
+          life: PRESET_CONFIG.shockwave.life + s * 0.08,
+          opacity: 0.85 - s * 0.15,
+        });
       });
     }
 
@@ -357,10 +439,57 @@ export class ParticleSystem {
   }
 
   private acquireParticle(): Particle | null {
-    for (const p of this.particles) {
-      if (!p.active) return p;
+    const index = this.freeList.pop();
+    if (index === undefined) return null;
+    return this.particles[index];
+  }
+
+  /**
+   * Start (or steal the most-expired) shockwave ring at (x, z).
+   * The ring expands from a small radius to endRadius while fading out;
+   * progress is driven from update().
+   */
+  private spawnShockwave(
+    x: number,
+    z: number,
+    opts: { color: number; endRadius: number; life: number; opacity: number }
+  ): void {
+    if (this.disposed) return;
+    let ring = this.rings.find((r) => !r.active);
+    if (!ring) {
+      // Pool exhausted: recycle the ring closest to finishing.
+      ring = this.rings.reduce((a, b) => (a.age / a.life >= b.age / b.life ? a : b));
     }
-    return null;
+    ring.active = true;
+    ring.age = 0;
+    ring.life = opts.life;
+    ring.startRadius = Math.max(0.25, opts.endRadius * 0.08);
+    ring.endRadius = opts.endRadius;
+    ring.opacity = opts.opacity;
+    ring.material.color.set(opts.color);
+    ring.material.opacity = opts.opacity;
+    ring.mesh.position.set(x, ParticleSystem.SHOCKWAVE_Y, z);
+    ring.mesh.scale.setScalar(ring.startRadius);
+    ring.mesh.visible = true;
+  }
+
+  private updateShockwaves(deltaTime: number): void {
+    for (const ring of this.rings) {
+      if (!ring.active) continue;
+      ring.age += deltaTime;
+      const t = ring.age / ring.life;
+      if (t >= 1) {
+        ring.active = false;
+        ring.mesh.visible = false;
+        ring.material.opacity = 0;
+        continue;
+      }
+      // Ease-out expansion: fast blast front that decelerates.
+      const eased = 1 - Math.pow(1 - t, 3);
+      const radius = ring.startRadius + (ring.endRadius - ring.startRadius) * eased;
+      ring.mesh.scale.setScalar(radius);
+      ring.material.opacity = ring.opacity * (1 - t) * (1 - t);
+    }
   }
 
   update(deltaTime: number): void {
@@ -379,21 +508,20 @@ export class ParticleSystem {
 
       if (p.life <= 0) {
         p.active = false;
+        this.freeList.push(p.poolIndex);
         continue;
       }
 
       const alpha = p.life / p.maxLife;
 
       this.dummy.position.copy(p.position);
-      // Billboard: face the camera (rotation around Z for top-down view)
-      this.dummy.rotation.set(Math.PI / 2, 0, p.rotation);
-      
-      ParticleSystem.TEMP_VEC.set(
-        p.position.x,
-        p.position.y + 1,
-        p.position.z
-      );
-      this.dummy.lookAt(ParticleSystem.TEMP_VEC);
+      // Lay the quad flat facing up (top-down camera). With the default
+      // XYZ Euler order the matrix is Rx * Ry * Rz, so Rz spins the quad
+      // in its own plane first and Rx(-PI/2) then lays it flat with its
+      // normal pointing +Y — spin stays visible as in-plane rotation.
+      // (The old lookAt(point directly above) was degenerate and also
+      // overwrote the spin entirely.)
+      this.dummy.rotation.set(-Math.PI / 2, 0, p.rotation);
       this.dummy.scale.set(p.size * alpha, p.size * alpha, p.size * alpha);
       this.dummy.updateMatrix();
 
@@ -411,20 +539,23 @@ export class ParticleSystem {
       visibleCount++;
     }
 
-    // Move remaining instances off-screen & scale 0. 
-    // This is extra insurance against any "center-flashing" glitches if certain drivers/browsers
-    // delay the .count update.
-    for (let i = visibleCount; i < ParticleSystem.MAX_PARTICLES; i++) {
-      this.dummy.position.set(0, -100, 0);
-      this.dummy.scale.set(0, 0, 0);
-      this.dummy.updateMatrix();
-      this.mesh.setMatrixAt(i, this.dummy.matrix);
+    // Only the first visibleCount instances are drawn (mesh.count), so
+    // there is no need to zero the rest. Upload just the active prefix:
+    // in three r173, needsUpdate bumps the attribute version and the
+    // renderer uploads only the updateRanges (in array elements) when
+    // any are set, clearing them after the upload.
+    this.mesh.count = visibleCount;
+    const matrixAttr = this.mesh.instanceMatrix;
+    matrixAttr.clearUpdateRanges();
+    this.colorAttr.clearUpdateRanges();
+    if (visibleCount > 0) {
+      matrixAttr.addUpdateRange(0, visibleCount * 16); // 16 floats per matrix
+      matrixAttr.needsUpdate = true;
+      this.colorAttr.addUpdateRange(0, visibleCount * this.colorAttr.itemSize);
+      this.colorAttr.needsUpdate = true;
     }
 
-    // Simply set count to visible instances - renderer handles the rest
-    this.mesh.count = visibleCount;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.colorAttr.needsUpdate = true;
+    this.updateShockwaves(deltaTime);
   }
 
   /**
@@ -434,10 +565,32 @@ export class ParticleSystem {
     for (const p of this.particles) {
       p.active = false;
     }
+    // Rebuild the free list from scratch (avoids double-entries).
+    this.freeList.length = 0;
+    for (let i = ParticleSystem.MAX_PARTICLES - 1; i >= 0; i--) {
+      this.freeList.push(i);
+    }
+    for (const ring of this.rings) {
+      ring.active = false;
+      ring.mesh.visible = false;
+      ring.material.opacity = 0;
+    }
+    this.mesh.count = 0;
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.scene.remove(this.mesh);
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();
+    this.particleTexture.dispose();
+    for (const ring of this.rings) {
+      this.scene.remove(ring.mesh);
+      ring.material.dispose();
+    }
+    this.ringGeometry.dispose(); // shared by all ring meshes
+    this.rings.length = 0;
+    this.freeList.length = 0;
   }
 }

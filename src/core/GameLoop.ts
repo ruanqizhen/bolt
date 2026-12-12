@@ -19,6 +19,10 @@ export class GameLoop {
   private updateCallback: (deltaTime: number) => void;
   private renderCallback: () => void;
 
+  // Bound once in the constructor so the rAF loop doesn't allocate a
+  // fresh bound function every frame.
+  private readonly boundLoop: (currentTime: number) => void;
+
   constructor(
     updateCallback: (deltaTime: number) => void,
     renderCallback: () => void
@@ -26,6 +30,7 @@ export class GameLoop {
     this.updateCallback = updateCallback;
     this.renderCallback = renderCallback;
     this.fpsElement = document.getElementById('fps-counter');
+    this.boundLoop = this.loop.bind(this);
   }
 
   start(): void {
@@ -46,21 +51,25 @@ export class GameLoop {
   private loop(currentTime: number): void {
     if (!this.isRunning) return;
 
-    this.animationFrameId = requestAnimationFrame(this.loop.bind(this));
+    this.animationFrameId = requestAnimationFrame(this.boundLoop);
 
-    let deltaTime = (currentTime - this.lastTime) / 1000;
+    // Real elapsed time, used for FPS accounting. The capped value
+    // below must not feed the FPS timer: at low frame rates the cap
+    // (33ms) is smaller than the real frame time, so accumulating it
+    // made the counter report more frames per "second" than reality.
+    const rawDeltaTime = Math.max(0, (currentTime - this.lastTime) / 1000);
     this.lastTime = currentTime;
 
     // Cap delta to prevent physics explosion after tab switch
-    deltaTime = Math.min(deltaTime, GameLoop.MAX_DELTA);
+    const deltaTime = Math.min(rawDeltaTime, GameLoop.MAX_DELTA);
 
-    // Update FPS counter
+    // Update FPS counter from real time
     this.frameCount++;
-    this.fpsTimer += deltaTime;
+    this.fpsTimer += rawDeltaTime;
     if (this.fpsTimer >= 1.0) {
-      this.currentFps = this.frameCount;
+      this.currentFps = Math.round(this.frameCount / this.fpsTimer);
       this.frameCount = 0;
-      this.fpsTimer -= 1.0;
+      this.fpsTimer = 0;
       if (this.fpsElement) {
         this.fpsElement.textContent = `帧率：${this.currentFps}`;
       }

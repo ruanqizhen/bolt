@@ -17,7 +17,7 @@ import { DifficultyManager } from './DifficultyManager';
 import { WeaponFactory } from './weapons/WeaponFactory';
 import { CollisionSystem, EnemyHitbox } from '../systems/Collision';
 import { BombSystem } from './weapons/BombSystem';
-import { AudioManager } from '../systems/Audio';
+import { AudioManager, SfxType } from '../systems/Audio';
 import { GameTimer } from '../systems/GameTimer';
 
 import enemyConfigs from '../assets/configs/enemies.json';
@@ -73,6 +73,12 @@ export class Level {
   private bossDefeatTimer = 0;
 
   private scorePopups: ScorePopups;
+  /** Scratch position for playSfx (read synchronously, never retained). */
+  private sfxPos = { x: 0, z: 0 };
+  private alivePositions: THREE.Vector3[] = [];
+  private static readonly WEAPON_MAP: Record<string, 'vulcan' | 'laser' | 'homing'> = {
+    red: 'vulcan', blue: 'laser', purple: 'homing'
+  };
   private trailTimer = 0;
   private powerupRainTimer = 0;
   private powerupRainDuration = 0;
@@ -228,7 +234,8 @@ export class Level {
     }
 
     // --- Update enemy AI ---
-    this.enemyAI.update(this.enemies.filter(e => e.alive), player.position, deltaTime);
+    // EnemyAI already skips dead enemies; no per-frame filter array.
+    this.enemyAI.update(this.enemies, player.position, deltaTime);
 
     // --- Update enemies ---
     for (const enemy of this.enemies) {
@@ -335,7 +342,7 @@ export class Level {
         this.currentBoss.takeDamage(hit.bullet.damage);
         this.particles.emit('spark', hit.bullet.position.x, 0.3, hit.bullet.position.z);
         if (this.audio) {
-          this.audio.playSfx('hit', { x: hit.bullet.position.x, z: hit.bullet.position.z });
+          this.playSfxAt('hit', hit.bullet.position.x, hit.bullet.position.z);
         }
         this.bulletManager.releaseBullet(hit.bullet);
         if (!this.currentBoss.alive && !this.bossDefeated) {
@@ -350,7 +357,7 @@ export class Level {
 
       this.particles.emit('spark', hit.bullet.position.x, 0.3, hit.bullet.position.z);
       if (this.audio) {
-        this.audio.playSfx('hit', { x: hit.bullet.position.x, z: hit.bullet.position.z });
+        this.playSfxAt('hit', hit.bullet.position.x, hit.bullet.position.z);
       }
       this.bulletManager.releaseBullet(hit.bullet);
 
@@ -363,7 +370,7 @@ export class Level {
     for (const hit of result.missileHits) {
       this.particles.emit('spark', hit.bullet.position.x, 0.3, hit.bullet.position.z);
       if (this.audio) {
-        this.audio.playSfx('hit', { x: hit.bullet.position.x, z: hit.bullet.position.z });
+        this.playSfxAt('hit', hit.bullet.position.x, hit.bullet.position.z);
       }
       this.bulletManager.releaseBullet(hit.bullet);
 
@@ -371,7 +378,7 @@ export class Level {
         // Missile destroyed!
         this.particles.emitExplosion('tiny', hit.missile.position.x, 0.5, hit.missile.position.z);
         if (this.audio) {
-          this.audio.playSfx('explosion_small', { x: hit.missile.position.x, z: hit.missile.position.z });
+          this.playSfxAt('explosion_small', hit.missile.position.x, hit.missile.position.z);
         }
         this.missileManager.releaseMissile(hit.missile);
       }
@@ -382,11 +389,11 @@ export class Level {
     if (result.playerHit || result.playerEnemyCollision !== null) {
       if (player.hit()) {
         this.particles.emit('explosion', player.position.x, 0.5, player.position.z);
-        this.gameScene.spawnExplosionLight(player.position.clone(), 0xff4400, 4);
+        this.gameScene.spawnExplosionLight(player.position, 0xff4400, 4);
         weaponFactory.resetLevel();
         this.medalSystem.breakChain();
         if (this.audio) {
-          this.audio.playSfx('hit', { x: player.position.x, z: player.position.z });
+          this.playSfxAt('hit', player.position.x, player.position.z);
         }
 
         // Remove the exact bullet/missile that hit, so it can't hit
@@ -429,27 +436,24 @@ export class Level {
         this.scorePopups.spawn(medalScore, player.position.x, player.position.z, '#a8f2ff');
         // Play medal sound
         if (this.audio) {
-          this.audio.playSfx('medal', { x: player.position.x, z: player.position.z });
+          this.playSfxAt('medal', player.position.x, player.position.z);
         }
       } else if (dropType === 'bomb') {
         player.bombs = Math.min(player.bombs + 1, 9);
         if (this.audio) {
-          this.audio.playSfx('powerup', { x: player.position.x, z: player.position.z });
+          this.playSfxAt('powerup', player.position.x, player.position.z);
         }
       } else if (dropType === 'oneup') {
         player.lives = Math.min(player.lives + 1, 9);
         if (this.audio) {
-          this.audio.playSfx('powerup', { x: player.position.x, z: player.position.z });
+          this.playSfxAt('powerup', player.position.x, player.position.z);
         }
       } else if (dropType.startsWith('powerup_')) {
         const color = dropType.replace('powerup_', '');
-        const weaponMap: Record<string, 'vulcan' | 'laser' | 'homing'> = {
-          red: 'vulcan', blue: 'laser', purple: 'homing'
-        };
-        weaponFactory.pickup(weaponMap[color] || 'vulcan');
+        weaponFactory.pickup(Level.WEAPON_MAP[color] || 'vulcan');
         // Play powerup sound
         if (this.audio) {
-          this.audio.playSfx('powerup', { x: player.position.x, z: player.position.z });
+          this.playSfxAt('powerup', player.position.x, player.position.z);
         }
       }
       this.particles.emit('spark', player.position.x, 0.5, player.position.z);
@@ -462,6 +466,13 @@ export class Level {
         this.isComplete = true;
       }
     }
+  }
+
+  private playSfxAt(type: SfxType, x: number, z: number): void {
+    if (!this.audio) return;
+    this.sfxPos.x = x;
+    this.sfxPos.z = z;
+    this.audio.playSfx(type, this.sfxPos);
   }
 
   private processEvent(event: LevelEvent): void {
@@ -602,7 +613,7 @@ export class Level {
     this.scorePopups.spawn(this.currentBoss.score, this.currentBoss.position.x, this.currentBoss.position.z, '#ffe98a');
     this.bossDefeated = true;
     if (this.audio) {
-      this.audio.playSfx('explosion_boss', { x: this.currentBoss.position.x, z: this.currentBoss.position.z });
+      this.playSfxAt('explosion_boss', this.currentBoss.position.x, this.currentBoss.position.z);
     }
   }
 
@@ -640,7 +651,7 @@ export class Level {
     
     // Create scaled explosion effects
     this.particles.emitExplosion(explosionTier, enemy.position.x, 0.5, enemy.position.z);
-    this.gameScene.spawnExplosionLight(enemy.position.clone(), lightColor, lightIntensity);
+    this.gameScene.spawnExplosionLight(enemy.position, lightColor, lightIntensity);
 
     // Play explosion sound based on enemy tier
     if (this.audio) {
@@ -662,7 +673,7 @@ export class Level {
           break;
       }
       
-      this.audio.playSfx(sfx, { x: enemy.position.x, z: enemy.position.z });
+      this.playSfxAt(sfx, enemy.position.x, enemy.position.z);
     }
 
     // Roll for drops
@@ -682,7 +693,9 @@ export class Level {
    * Get enemies for weapon targeting (homing laser).
    */
   getAliveEnemyPositions(): THREE.Vector3[] {
-    const positions: THREE.Vector3[] = [];
+    // Reused across calls (caller re-reads it every frame).
+    const positions = this.alivePositions;
+    positions.length = 0;
     for (const enemy of this.enemies) {
       // Only enemies that have entered the visible area — locking onto
       // spawn-zone enemies wastes the volley.

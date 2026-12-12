@@ -3,6 +3,17 @@ import { Poolable } from '../systems/Pool';
 import { GameTimer } from '../systems/GameTimer';
 import { ParticleSystem } from '../systems/Particles';
 
+// Module-level scratch objects reused by every missile update, so the
+// per-frame steering math allocates nothing. Safe: update() is
+// synchronous and none of these escape it.
+const _desiredDir = new THREE.Vector3();
+const _currentDir = new THREE.Vector3();
+const _backPos = new THREE.Vector3();
+const _lookAtPos = new THREE.Vector3();
+const _turnQ = new THREE.Quaternion();
+const _lerpQ = new THREE.Quaternion();
+const _identityQ = new THREE.Quaternion();
+
 /**
  * EnemyMissile — A homing rocket that tracks the player.
  * Unlike standard bullets, this is a distinct 3D-ish object with health and steering.
@@ -28,6 +39,9 @@ export class EnemyMissile implements Poolable {
   private turnRate = 2.5; // Radians per second
   private age = 0;
   private readonly MAX_AGE = 8.0;
+  /** Countdown to the next thruster particle; phase-randomized on spawn. */
+  private thrusterTimer = 0;
+  private static readonly THRUSTER_INTERVAL = 0.04;
 
   constructor() {
     this.mesh = new THREE.Group();
@@ -103,6 +117,9 @@ export class EnemyMissile implements Poolable {
     this.hp = hp;
     this.maxHp = hp;
     this.age = 0;
+    // Random phase so a salvo doesn't emit all thruster particles on
+    // the same frame.
+    this.thrusterTimer = Math.random() * EnemyMissile.THRUSTER_INTERVAL;
 
     // Initial velocity
     this.velocity.copy(dir).normalize().multiplyScalar(this.speed);
@@ -122,23 +139,21 @@ export class EnemyMissile implements Poolable {
     }
 
     // 1. Homing Steering Logic
-    const desiredDir = new THREE.Vector3()
-      .subVectors(targetPos, this.position)
-      .normalize();
-
-    const currentDir = this.velocity.clone().normalize();
+    _desiredDir.subVectors(targetPos, this.position).normalize();
+    _currentDir.copy(this.velocity).normalize();
 
     // Smoothly rotate current direction towards desired direction
-    const angle = currentDir.angleTo(desiredDir);
+    const angle = _currentDir.angleTo(_desiredDir);
     if (angle > 0.01) {
       const maxTurn = this.turnRate * deltaTime;
       const actualTurn = Math.min(angle, maxTurn);
 
       // Use quaternion slerp for stable rotation of velocity vector
-      const q = new THREE.Quaternion().setFromUnitVectors(currentDir, desiredDir);
-      const lerpQ = new THREE.Quaternion().slerpQuaternions(new THREE.Quaternion(), q, actualTurn / angle);
+      _turnQ.setFromUnitVectors(_currentDir, _desiredDir);
+      _identityQ.identity();
+      _lerpQ.slerpQuaternions(_identityQ, _turnQ, actualTurn / angle);
 
-      this.velocity.applyQuaternion(lerpQ);
+      this.velocity.applyQuaternion(_lerpQ);
     }
 
     // Maintain constant speed
@@ -146,22 +161,25 @@ export class EnemyMissile implements Poolable {
 
     // 2. Physics step
     this.prevPosition.copy(this.position);
-    this.position.add(this.velocity.clone().multiplyScalar(deltaTime));
+    this.position.addScaledVector(this.velocity, deltaTime);
     this.mesh.position.copy(this.position);
     this.updateRotation();
 
-    // 3. Thruster Effects
-    // Emit flame particles at the back
-    const backPos = this.position.clone().add(this.velocity.clone().normalize().multiplyScalar(-0.4));
-    particles.emit('thruster', backPos.x, 0.5, backPos.z);
+    // 3. Thruster Effects (throttled; was one particle per frame)
+    this.thrusterTimer -= deltaTime;
+    if (this.thrusterTimer <= 0) {
+      this.thrusterTimer = EnemyMissile.THRUSTER_INTERVAL;
+      _backPos.copy(this.velocity).normalize().multiplyScalar(-0.4).add(this.position);
+      particles.emit('thruster', _backPos.x, 0.5, _backPos.z);
+    }
 
     // Sub-pulse the glow
     this.glowMesh.scale.setScalar(1.0 + Math.sin(this.age * 20) * 0.2);
   }
 
   private updateRotation(): void {
-    const lookAtPos = this.position.clone().add(this.velocity);
-    this.mesh.lookAt(lookAtPos);
+    _lookAtPos.copy(this.position).add(this.velocity);
+    this.mesh.lookAt(_lookAtPos);
   }
 
   takeDamage(amount: number): boolean {
