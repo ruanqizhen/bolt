@@ -34,6 +34,10 @@ interface LevelEvent {
   duration?: number;
   boss?: string;
   aggressive?: boolean;
+  /** pattern 'side': which edge the wave enters from. */
+  side?: 'left' | 'right';
+  /** Spawn with an energy shield (absorbs ~50% hull HP first). */
+  shielded?: boolean;
 }
 
 /**
@@ -94,6 +98,17 @@ export class Level {
   private powerupRainTimer = 0;
   private powerupRainDuration = 0;
 
+  // Missile rain event state: telegraphed launches from the top edge.
+  private missileRainLeft = 0;
+  private missileRainInterval = 1;
+  private missileRainTimer = 0;
+  private missileRainPending: { x: number; t: number; marker: THREE.Mesh }[] = [];
+  private rainMarkers: THREE.Mesh[] = [];
+  private static readonly RAIN_WARN_TIME = 0.8;
+  private static readonly RAIN_MAX_ACTIVE = 24; // pool is 50; leave room
+  private enrageAnnounced = false;
+  private summonFlip = false;
+
   // Random ambush state
   private ambientTimer = 10; // Initial delay
   private static readonly AMBUSH_MIN_DELAY = 12;
@@ -122,6 +137,25 @@ export class Level {
         alive: false,
         inView: false
       });
+    }
+
+    // Missile-rain telegraph markers (flashing rings at launch x).
+    for (let i = 0; i < 12; i++) {
+      const marker = new THREE.Mesh(
+        new THREE.RingGeometry(0.45, 0.62, 32),
+        new THREE.MeshBasicMaterial({
+          color: new THREE.Color(0xff4422).multiplyScalar(1.8),
+          transparent: true, opacity: 0.9,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide, depthWrite: false,
+        })
+      );
+      marker.rotation.x = -Math.PI / 2;
+      marker.position.y = 0.15;
+      marker.layers.enable(1);
+      marker.visible = false;
+      scene.add(marker);
+      this.rainMarkers.push(marker);
     }
 
     // Build config lookup
@@ -182,6 +216,10 @@ export class Level {
     this.bossDefeatTimer = 0;
     this.bossWarningActive = false;
     this.powerupRainDuration = 0;
+    this.missileRainLeft = 0;
+    this.missileRainPending = [];
+    for (const m of this.rainMarkers) m.visible = false;
+    this.enrageAnnounced = false;
     this.ambientTimer = 10;
     this.difficultyTimer = 0;
     this.updateDifficulty(0);
@@ -246,6 +284,9 @@ export class Level {
       }
     }
 
+    // --- Missile rain (telegraphed homing launches from the top) ---
+    this.updateMissileRain(deltaTime, player);
+
     // --- Boss warning ---
     if (this.bossWarningActive) {
       this.bossWarningTimer -= deltaTime;
@@ -287,8 +328,22 @@ export class Level {
       }
       enemy.updateVisuals(deltaTime);
 
-      // Off-screen cleanup
-      if (enemy.position.z > 20 || enemy.position.z < -25) {
+      // Shield break feedback (flag set inside Enemy.takeDamage,
+      // consumed here so every damage source gets the same FX).
+      if (enemy.shieldBrokePending) {
+        enemy.shieldBrokePending = false;
+        this.particles.emit('shockwave', enemy.position.x, 0.4, enemy.position.z);
+        this.particles.emit('spark', enemy.position.x, 0.4, enemy.position.z);
+        player.score += 500;
+        this.scorePopups.spawn(500, enemy.position.x, enemy.position.z, '#7ae8ff');
+        if (this.audio) {
+          this.playSfxAt('explosion_small', enemy.position.x, enemy.position.z);
+        }
+      }
+
+      // Off-screen cleanup (side-entry waves leave past the far edge)
+      if (enemy.position.z > 20 || enemy.position.z < -25
+          || (enemy.entryMode === 'side' && Math.abs(enemy.position.x) > 11)) {
         enemy.alive = false;
         enemy.mesh.visible = false;
       }
@@ -315,6 +370,10 @@ export class Level {
     // --- Update boss ---
     if (this.currentBoss) {
       this.currentBoss.update(player.position, deltaTime);
+      if (this.currentBoss.enraged && !this.enrageAnnounced) {
+        this.enrageAnnounced = true;
+        if (this.audio) this.audio.playSfx('boss_warning');
+      }
     }
 
     // --- Update missiles ---
@@ -521,6 +580,13 @@ export class Level {
   private processEvent(event: LevelEvent): void {
     if (event.spawn) {
       this.spawnEnemyWave(event);
+    } else if (event.event === 'missile_rain') {
+      const count = event.count || 8;
+      const duration = event.duration || 6;
+      this.missileRainLeft += count;
+      this.missileRainInterval = Math.max(0.25, duration / count);
+      this.missileRainTimer = 0;
+      if (this.audio) this.audio.playSfx('boss_warning');
     } else if (event.event === 'powerup_rain') {
       this.powerupRainDuration = event.duration || 5;
       this.powerupRainTimer = 0;
@@ -552,8 +618,11 @@ export class Level {
     const originalType = event.spawn!;
     let enemyType = originalType;
     
-    // Enemy Variety: 20% chance to swap with same tier (except for rare units)
-    if (Math.random() < 0.2 && originalType !== 'fairy' && originalType !== 'ufo') {
+    // Enemy Variety: 20% chance to swap with same tier (except for rare
+    // units). Gimmick waves are authored precisely (a shielded elite
+    // must not randomly become a shielded alien_core), so no swap.
+    const isGimmick = event.shielded || event.pattern === 'side' || event.pattern === 'pincer';
+    if (!isGimmick && Math.random() < 0.2 && originalType !== 'fairy' && originalType !== 'ufo') {
       const config = this.configMap.get(originalType);
       if (config) {
         const othersInTier = Array.from(this.configMap.values()).filter(c =>
@@ -586,11 +655,44 @@ export class Level {
     // not spawn past the z<-25 cleanup line and get deleted next frame.
     const zStagger = count > 1 ? Math.min(1.5, 9 / (count - 1)) : 0;
 
+    // Side/pincer entry only makes sense for flying units; ground
+    // units authored that way fall back to a normal top entry.
+    const sideEntry = (event.pattern === 'side' || event.pattern === 'pincer')
+      && config.ai !== 'stationary';
+    const entrySpeed = Math.max(3.2, config.speed * 0.75);
+
     for (let i = 0; i < count; i++) {
       const enemy = this.enemies.find(e => !e.alive);
       if (!enemy) break;
 
       enemy.reset(config);
+      if (event.shielded) enemy.applyShield();
+
+      if (sideEntry) {
+        // 'side': one column from the chosen edge, crosses the screen.
+        // 'pincer': split between both edges, converges past centre,
+        // then normal AI takes over (see EnemyAI).
+        let fromLeft: boolean;
+        let slot: number;
+        if (event.pattern === 'pincer') {
+          fromLeft = i % 2 === 0;
+          slot = Math.floor(i / 2);
+        } else {
+          fromLeft = event.side !== 'right';
+          slot = i;
+        }
+        const dir = fromLeft ? 1 : -1;
+        const x = -dir * 10.5;
+        const z = -6.5 + slot * 1.7;
+        enemy.position.set(x, 0, z);
+        enemy.startX = x;
+        enemy.spawnTime = this.elapsed;
+        enemy.entryMode = event.pattern as 'side' | 'pincer';
+        enemy.entryVx = dir * entrySpeed;
+        enemy.entryVz = event.pattern === 'side' ? 0.9 : 0.55;
+        enemy.entryTargetX = dir * 1.2; // cross slightly past centre
+        continue;
+      }
 
       // Positioning
       let x: number;
@@ -614,6 +716,87 @@ export class Level {
     }
   }
 
+  /** Missile rain: schedule telegraphed launches, fire pending ones.
+   *  Each launch flashes a marker at its x for RAIN_WARN_TIME first,
+   *  and launches pause while too many missiles are already flying. */
+  private updateMissileRain(deltaTime: number, player: Player): void {
+    if (this.missileRainLeft > 0) {
+      this.missileRainTimer -= deltaTime;
+      if (this.missileRainTimer <= 0) {
+        this.missileRainTimer = this.missileRainInterval;
+        const marker = this.rainMarkers.find(m => !m.visible);
+        if (marker) {
+          // Bias launches toward the player's half so the rain
+          // pressures without being pure RNG.
+          const x = THREE.MathUtils.clamp(
+            player.position.x + (Math.random() - 0.5) * 11, -6.5, 6.5);
+          marker.position.x = x;
+          marker.position.z = -9;
+          marker.visible = true;
+          this.missileRainPending.push({ x, t: Level.RAIN_WARN_TIME, marker });
+          this.missileRainLeft--;
+        }
+      }
+    }
+
+    for (let i = this.missileRainPending.length - 1; i >= 0; i--) {
+      const p = this.missileRainPending[i];
+      p.t -= deltaTime;
+      // Flash faster as launch approaches.
+      const mat = p.marker.material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.35 + 0.65 * Math.abs(Math.sin(p.t * 14));
+      const s = 1 + (1 - p.t / Level.RAIN_WARN_TIME) * 0.5;
+      p.marker.scale.set(s, s, 1);
+      if (p.t > 0) continue;
+
+      // Pool guard: hold the launch (marker stays lit) rather than
+      // saturating the 50-missile pool.
+      if (this.missileManager.getActiveMissiles().length >= Level.RAIN_MAX_ACTIVE) {
+        p.t = 0.2;
+        continue;
+      }
+      p.marker.visible = false;
+      this.missileRainPending.splice(i, 1);
+      const pos = new THREE.Vector3(p.x, 0, -11.5);
+      const dir = new THREE.Vector3(
+        player.position.x - p.x, 0, player.position.z + 11.5).normalize();
+      this.missileManager.spawnMissile(pos, dir, 5.2 * this.bulletSpeedMult, 20);
+      this.particles.emit('spark', p.x, 0.4, -9.5);
+    }
+  }
+
+  /** Boss summon: two minions from the boss's flanks, capped at 4
+   *  summoned alive so the fight doesn't flood. Carrier alternates
+   *  scout/interceptor pairs; bomber hatches scouts from egg-sacs. */
+  private summonBossMinions(bossId: string): void {
+    if (!this.currentBoss?.alive) return;
+    let summonedAlive = 0;
+    for (const e of this.enemies) {
+      if (e.alive && e.summoned) summonedAlive++;
+    }
+    if (summonedAlive >= 4) return;
+
+    this.summonFlip = !this.summonFlip;
+    const typeId = bossId === 'carrier_boss' && this.summonFlip
+      ? 'interceptor' : 'scout_drone';
+    const config = this.configMap.get(typeId);
+    if (!config) return;
+
+    for (const side of [-2.6, 2.6]) {
+      if (summonedAlive >= 4) break;
+      const enemy = this.enemies.find(e => !e.alive);
+      if (!enemy) return;
+      enemy.reset(config);
+      enemy.summoned = true;
+      const x = THREE.MathUtils.clamp(this.currentBoss.position.x + side, -7, 7);
+      enemy.position.set(x, 0, this.currentBoss.position.z + 1.6);
+      enemy.startX = x;
+      enemy.spawnTime = this.elapsed;
+      summonedAlive++;
+      this.particles.emit('spark', x, 0.4, enemy.position.z);
+    }
+  }
+
   private spawnBoss(bossId: string): void {
     switch (bossId) {
       case 'tank_boss':
@@ -630,6 +813,9 @@ export class Level {
         return;
     }
     this.currentBoss.setDifficulty(this.bossIntervalMult, this.bulletSpeedMult);
+    this.enrageAnnounced = false;
+    const boss = this.currentBoss;
+    boss.onSummon = () => this.summonBossMinions(bossId);
     this.scene.add(this.currentBoss.mesh);
   }
 
@@ -787,7 +973,7 @@ export class Level {
     for (const enemy of this.enemies) {
       // Only enemies that have entered the visible area — locking onto
       // spawn-zone enemies wastes the volley.
-      if (enemy.alive && enemy.position.z > -10 && enemy.position.z < 12) {
+      if (enemy.alive && enemy.canFire()) {
         positions.push(enemy.position);
       }
     }
@@ -807,6 +993,10 @@ export class Level {
 
   isBossActive(): boolean {
     return !!this.currentBoss?.alive;
+  }
+
+  isBossEnraged(): boolean {
+    return !!this.currentBoss?.alive && this.currentBoss.enraged;
   }
 
   getBossHpPercent(): number {
