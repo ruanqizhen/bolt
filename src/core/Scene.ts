@@ -322,9 +322,14 @@ export class GameScene {
         this.groundMat.map = newTexture;
         this.groundMat.needsUpdate = true;
       }
-      // Create procedural background for land (regenerate for new random layout)
-      if (!this.bgGenerator) {
-        this.bgGenerator = new ProceduralBackgroundGenerator(this.scene);
+      // Procedural forest/lakes: full woods on farmland, sparse
+      // scrub on desert (lakes stay, as oases). Ocean disposes it
+      // above. Recreate when the density changes (stage 1 -> 2 is
+      // land -> land, so existence alone isn't enough).
+      const forestDensity = levelNum === 2 ? 0.3 : 1;
+      if (!this.bgGenerator || this.bgGenerator.forestDensity !== forestDensity) {
+        this.bgGenerator?.dispose();
+        this.bgGenerator = new ProceduralBackgroundGenerator(this.scene, forestDensity);
       }
     }
   }

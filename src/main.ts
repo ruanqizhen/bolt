@@ -318,6 +318,19 @@ class Game {
     const levelEl = document.getElementById('hud-level');
     if (levelEl) levelEl.textContent = `第 ${levelNum} 关`;
 
+    // Stage title card (CSS animation, pointer-events: none)
+    const stageNames = ['农田上空', '沙漠要塞', '海上决战'];
+    const card = document.getElementById('stage-card');
+    const cardTitle = document.getElementById('stage-card-title');
+    const cardSub = document.getElementById('stage-card-sub');
+    if (card && cardTitle && cardSub) {
+      cardTitle.textContent = `STAGE ${levelNum}`;
+      cardSub.textContent = stageNames[levelNum - 1] || '';
+      card.classList.remove('show');
+      void card.offsetWidth; // restart the fade animation
+      card.classList.add('show');
+    }
+
     if (levelNum === 3) {
       this.gameScene.setEnvironment('ocean', 3);
       this.audio.transitionBGM('stage3', 0.5);

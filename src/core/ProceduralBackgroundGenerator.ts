@@ -19,9 +19,13 @@ export class ProceduralBackgroundGenerator {
   private lakeMesh!: THREE.Mesh;
   private time = 0;
   private seed = Math.random() * 1000;
+  /** Forest cluster density: 1 = farmland woods, ~0.3 = sparse
+   *  desert scrub around the oasis lakes (lakes are unaffected). */
+  public readonly forestDensity: number;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, forestDensity = 1) {
     this.scene = scene;
+    this.forestDensity = forestDensity;
     this.generateTextures();
     this.createLakeLayer(); // Create lake first (bottom layer)
     this.createForestLayer(); // Create forest on top
@@ -114,7 +118,7 @@ export class ProceduralBackgroundGenerator {
   }
 
   private generateForestClusters(ctx: CanvasRenderingContext2D, size: number): void {
-    const clusterCount = 10 + Math.floor(Math.random() * 6);
+    const clusterCount = Math.round((10 + Math.floor(Math.random() * 6)) * this.forestDensity);
 
     for (let i = 0; i < clusterCount; i++) {
       const cx = Math.random() * size;

@@ -7,7 +7,8 @@ import { TextureManager } from '../../systems/TextureManager';
 
 /**
  * TankBoss — Level 1 Boss: Giant Dual-Cannon Tank
- * HP: 2400, 40% screen width
+ * HP: 2000 (stage 1 boss should fall noticeably faster than the
+ * 4000/6000 later bosses; stage-1 difficulty also slows its fire)
  * Phase 1 (100%-50%): dual fan + rotating ring
  * Phase 2 (50%-0%): sniper shots + wave bullets
  */
@@ -15,7 +16,7 @@ export class TankBoss extends Boss {
   private rotAngle = 0;
 
   constructor(bulletManager: BulletManager, particles: ParticleSystem, gameScene: GameScene) {
-    super(2400, 10000, -8, bulletManager, particles, gameScene);
+    super(2000, 10000, -8, bulletManager, particles, gameScene);
     this.displayName = '坦克 Boss';
     this.hitboxRadius = 2.5; // Half the visual width
     this.createVisuals();

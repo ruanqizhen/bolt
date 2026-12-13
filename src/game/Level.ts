@@ -43,6 +43,10 @@ interface LevelEvent {
 export class Level {
   private events: LevelEvent[];
   private eventIndex = 0;
+  /** Enemy types authored into the current stage. The same-tier
+   *  variety swap only picks from this roster, so stage 1's elite
+   *  can't randomly become an alien_core in the tutorial. */
+  private stageRoster = new Set<string>();
   private elapsed = 0;
   private configMap: Map<string, EnemyConfig> = new Map();
 
@@ -168,6 +172,9 @@ export class Level {
       this.events.sort((a, b) => a.time - b.time);
     }
 
+    this.stageRoster = new Set(
+      levelData.filter(ev => ev.spawn).map(ev => ev.spawn as string)
+    );
     this.eventIndex = 0;
     this.elapsed = 0;
     this.isComplete = false;
@@ -252,7 +259,11 @@ export class Level {
       this.ambientTimer -= deltaTime;
       if (this.ambientTimer <= 0) {
         this.triggerRandomAmbush();
-        this.ambientTimer = Level.AMBUSH_MIN_DELAY + Math.random() * (Level.AMBUSH_MAX_DELAY - Level.AMBUSH_MIN_DELAY);
+        // Ambushes are part of the stage difficulty curve: rare in
+        // the tutorial, frequent in stage 3.
+        const ambushScale = [1.7, 1.0, 0.65][Math.min(this.levelNumber, 3) - 1];
+        this.ambientTimer = (Level.AMBUSH_MIN_DELAY
+          + Math.random() * (Level.AMBUSH_MAX_DELAY - Level.AMBUSH_MIN_DELAY)) * ambushScale;
       }
     }
 
@@ -545,8 +556,9 @@ export class Level {
     if (Math.random() < 0.2 && originalType !== 'fairy' && originalType !== 'ufo') {
       const config = this.configMap.get(originalType);
       if (config) {
-        const othersInTier = Array.from(this.configMap.values()).filter(c => 
+        const othersInTier = Array.from(this.configMap.values()).filter(c =>
           c.tier === config.tier && c.id !== originalType && c.id !== 'fairy' && c.id !== 'ufo'
+          && this.stageRoster.has(c.id)
         );
         if (othersInTier.length > 0) {
           enemyType = othersInTier[Math.floor(Math.random() * othersInTier.length)].id;
@@ -662,13 +674,17 @@ export class Level {
 
   /** Trigger a sudden ambush of 1-3 scouts or 1 fighter */
   private triggerRandomAmbush(): void {
-    const tiers = ['scout', 'scout', 'scout', 'fighter'];
+    const tiers = this.levelNumber >= 3
+      ? ['scout', 'scout', 'fighter', 'fighter']
+      : ['scout', 'scout', 'scout', 'fighter'];
     const chosenTier = tiers[Math.floor(Math.random() * tiers.length)];
     const options = Array.from(this.configMap.values()).filter(c => c.tier === chosenTier);
     if (options.length === 0) return;
     
     const config = options[Math.floor(Math.random() * options.length)];
-    const count = chosenTier === 'scout' ? 1 + Math.floor(Math.random() * 2) : 1;
+    const count = chosenTier === 'scout'
+      ? 1 + Math.floor(Math.random() * (this.levelNumber >= 3 ? 3 : 2))
+      : (this.levelNumber >= 3 && Math.random() < 0.5 ? 2 : 1);
     
     this.spawnEnemyWave({
       time: this.elapsed,
