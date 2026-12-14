@@ -112,6 +112,43 @@ html, body {
   text-shadow: 0 0 6px rgba(0, 200, 255, 0.4);
 }
 
+/* Stage title card: fades in/out at stage start, never blocks input */
+.stage-card {
+  position: absolute;
+  top: 32%;
+  left: 0;
+  right: 0;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+}
+.stage-card.show {
+  animation: stage-card-fade 2.4s ease forwards;
+}
+@keyframes stage-card-fade {
+  0% { opacity: 0; transform: translateY(14px); }
+  18% { opacity: 1; transform: translateY(0); }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-10px); }
+}
+.stage-card-title {
+  font-family: 'Orbitron', 'Rajdhani', sans-serif;
+  font-size: 44px;
+  font-weight: 800;
+  letter-spacing: 10px;
+  color: #fff;
+  text-shadow: 0 0 18px rgba(80, 200, 255, 0.8), 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+.stage-card-sub {
+  margin-top: 6px;
+  font-family: 'Rajdhani', 'Noto Sans SC', sans-serif;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 8px;
+  color: rgba(220, 240, 255, 0.92);
+  text-shadow: 0 0 10px rgba(80, 200, 255, 0.6), 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
 .hud-level {
   position: absolute;
   bottom: 10px;
