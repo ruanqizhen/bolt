@@ -21,6 +21,7 @@ export class BomberBoss extends Boss {
     super(4000, 20000, -8, bulletManager, particles, gameScene);
     this.displayName = '轰炸机 Boss';
     this.hitboxRadius = 3; // Half the visual width
+    this.summonInterval = 14; // Level spawns/caps the minions
     this.createVisuals();
     this.setupPhases();
   }

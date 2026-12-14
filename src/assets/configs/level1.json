@@ -35,7 +35,7 @@
   { "time": 180, "spawn": "interceptor", "count": 5, "pattern": "random" },
   { "time": 186, "spawn": "laser_fighter", "count": 3, "pattern": "random" },
   { "time": 192, "spawn": "missile_truck", "count": 1, "pattern": "fixed", "x": 2 },
-  { "time": 198, "spawn": "dive_scout", "count": 5, "pattern": "random" },
+  { "time": 198, "spawn": "dive_scout", "count": 4, "pattern": "side", "side": "left" },
   { "time": 204, "spawn": "parasite_tank", "count": 3, "pattern": "line", "x": -2, "spacing": 4 },
   { "time": 210, "spawn": "heavy_fighter", "count": 3, "pattern": "random" },
   { "time": 216, "event": "powerup_rain", "duration": 6 },

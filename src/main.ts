@@ -532,8 +532,16 @@ class Game {
     const bossLabel = document.getElementById('boss-hp-label');
     if (this.level.isBossActive()) {
       if (bossHpEl) bossHpEl.classList.remove('hidden');
-      if (bossLabel) bossLabel.textContent = this.level.getBossName();
-      if (bossHpFill) bossHpFill.style.width = `${this.level.getBossHpPercent() * 100}%`;
+      const enraged = this.level.isBossEnraged();
+      if (bossLabel) {
+        bossLabel.textContent = enraged
+          ? `⚠ 狂暴 · ${this.level.getBossName()}`
+          : this.level.getBossName();
+      }
+      if (bossHpFill) {
+        bossHpFill.style.width = `${this.level.getBossHpPercent() * 100}%`;
+        bossHpFill.classList.toggle('enraged', enraged);
+      }
     } else if (this.level.isBossWarningActive()) {
       if (bossHpEl) bossHpEl.classList.remove('hidden');
       if (bossLabel) bossLabel.textContent = '警告';

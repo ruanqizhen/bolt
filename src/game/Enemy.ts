@@ -49,6 +49,24 @@ export class Enemy {
   public sineOffset = 0;
   public startX = 0;
 
+  // Side-entry state (stage gimmicks): 'side' crosses the screen and
+  // leaves, 'pincer' converges on entryTargetX then hands over to the
+  // normal AI. Null for ordinary top-entry waves.
+  public entryMode: 'side' | 'pincer' | null = null;
+  public entryVx = 0;
+  public entryVz = 0;
+  public entryTargetX = 0;
+  /** Spawned by a boss summon (counts against the summon cap). */
+  public summoned = false;
+
+  // Energy shield (shielded elites): absorbs damage before the hull.
+  public shieldHp = 0;
+  public shieldMaxHp = 0;
+  /** Set when the shield breaks; Level consumes it for FX/score. */
+  public shieldBrokePending = false;
+  private shieldMesh: THREE.Mesh | null = null;
+  private shieldFlashTimer = 0;
+
   // Attack state
   public fireTimer: number;
   /** Drone-carrier launch timer (spawn_units AI), seconds. */
@@ -110,14 +128,52 @@ export class Enemy {
     // Set ONLY the glow silhouette to Layer 1 for selective bloom
     this.glowMesh.layers.set(1);
     this.mesh.add(this.glowMesh);
+
+    // Shield ring (hidden until applyShield). Child of the rotated
+    // mesh, so it lies flat in the local XY plane; radius is in local
+    // units and scales with the mesh in reset().
+    const shieldRadius = config.size * 1.6 * sizeMultiplier * 0.72;
+    const shieldGeom = new THREE.RingGeometry(shieldRadius * 0.88, shieldRadius, 40);
+    const shieldMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0x35d5ff).multiplyScalar(1.6),
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.shieldMesh = new THREE.Mesh(shieldGeom, shieldMat);
+    this.shieldMesh.position.z = 0.03;
+    this.shieldMesh.layers.enable(1); // bloom, like the glow silhouette
+    this.shieldMesh.visible = false;
+    this.mesh.add(this.shieldMesh);
+  }
+
+  /** Give this enemy an energy shield worth ~50% of its hull HP.
+   *  Score is raised 50% to reward chewing through it. */
+  applyShield(): void {
+    this.shieldMaxHp = Math.round(this.config.hp * 0.5);
+    this.shieldHp = this.shieldMaxHp;
+    this.score = Math.round(this.score * 1.5);
+    if (this.shieldMesh) this.shieldMesh.visible = true;
+  }
+
+  get shielded(): boolean {
+    return this.shieldHp > 0;
   }
 
   /**
    * Check if enemy is within the visible game area and can fire.
    */
   canFire(): boolean {
-    // Enemy must be in the visible area to fire
-    // Spawn zone is above z=-10, visible area starts around z=-8
+    // Enemy must be in the visible area to fire. Top-entry waves use
+    // z (spawn zone is above z=-10); side-entry waves are already at
+    // fighting depth, so gate on |x| instead — they must not fire
+    // (or be homing-locked) from off-screen.
+    if (this.entryMode) {
+      return Math.abs(this.position.x) < 8.5
+        && this.position.z > -10 && this.position.z < 12;
+    }
     return this.position.z > -10 && this.position.z < 12;
   }
 
@@ -127,7 +183,12 @@ export class Enemy {
    */
   isInPlayArea(): boolean {
     // Enemies spawn at z=-15 and move down to z=15+
-    // Allow hitting them from spawn until they leave the bottom
+    // Allow hitting them from spawn until they leave the bottom.
+    // Side-entry enemies spawn at |x|=10.5, hittable once near screen.
+    if (this.entryMode) {
+      return Math.abs(this.position.x) < 10
+        && this.position.z > -18 && this.position.z < 18;
+    }
     return this.position.z > -18 && this.position.z < 18;
   }
 
@@ -307,6 +368,20 @@ export class Enemy {
    */
   takeDamage(amount: number): boolean {
     if (!this.alive) return false;
+
+    // Shield absorbs first; only overflow past a breaking shield
+    // reaches the hull.
+    if (this.shieldHp > 0) {
+      this.shieldHp -= amount;
+      this.shieldFlashTimer = 0.12;
+      if (this.shieldHp > 0) return false;
+      amount = -this.shieldHp;
+      this.shieldHp = 0;
+      this.shieldBrokePending = true;
+      if (this.shieldMesh) this.shieldMesh.visible = false;
+      if (amount <= 0) return false;
+    }
+
     this.hp -= amount;
     // Trigger hit flash — set timer and turn mesh white
     this.hitFlashTimer = 0.12;
@@ -337,6 +412,22 @@ export class Enemy {
     // Hover bob — subtle Y oscillation
     this.bobPhase += deltaTime * 3;
     this.mesh.position.y = 0.1 + Math.sin(this.bobPhase) * 0.05;
+
+    // Shield ring pulse / spin / hit flash
+    if (this.shieldMesh?.visible) {
+      const mat = this.shieldMesh.material as THREE.MeshBasicMaterial;
+      if (this.shieldFlashTimer > 0) this.shieldFlashTimer -= deltaTime;
+      const frac = this.shieldMaxHp > 0 ? this.shieldHp / this.shieldMaxHp : 0;
+      mat.opacity = this.shieldFlashTimer > 0
+        ? 1
+        : 0.45 + frac * 0.35 + Math.sin(this.bobPhase * 2.2) * 0.12;
+      this.shieldMesh.rotation.z += deltaTime * 1.6;
+      const s = 1 + Math.sin(this.bobPhase * 2.2) * 0.04;
+      this.shieldMesh.scale.set(s, s, 1);
+    }
+
+    // Side-entry bank: tilt the sprite into its travel direction.
+    this.mesh.rotation.z = this.entryMode ? -this.entryVx * 0.045 : 0;
 
     // Glow pulse — enhanced for better visibility
     if (this.glowMesh) {
@@ -376,6 +467,17 @@ export class Enemy {
     this.spawnTimer = 2.0; // first drone launch shortly after entry
     this.sineOffset = Math.random() * Math.PI * 2;
     this.rotAngle = 0;
+    // Pool reuse must not inherit gimmick state from the last life.
+    this.entryMode = null;
+    this.entryVx = 0;
+    this.entryVz = 0;
+    this.summoned = false;
+    this.shieldHp = 0;
+    this.shieldMaxHp = 0;
+    this.shieldBrokePending = false;
+    this.shieldFlashTimer = 0;
+    if (this.shieldMesh) this.shieldMesh.visible = false;
+    this.mesh.rotation.z = 0;
 
     // Update texture to match new enemy type
     const tm = TextureManager.getInstance();

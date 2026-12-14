@@ -53,15 +53,49 @@ export class Boss {
   private flashTimer = 0;
   private flashMats: { mat: THREE.MeshBasicMaterial; color: THREE.Color }[] | null = null;
 
-  /** Difficulty-driven interval multiplier (lower = faster attacks). Set externally by Level. */
+  /** Difficulty-driven interval multiplier (lower = faster attacks).
+   *  Effective value = base (from Level) x enrage factor. */
   public difficultyIntervalMult = 1.0;
+  private baseIntervalMult = 1.0;
+  private baseSpeedMult = 1.0;
+
+  /** Enrage: below 30% HP the boss attacks ~30% faster with slightly
+   *  faster bullets, gains a periodic radial burst, and tints red.
+   *  Triggers exactly once; Level announces it (sfx + HUD). */
+  public enraged = false;
+  static readonly ENRAGE_HP = 0.3;
+
+  /** Minion summoning: subclasses set summonInterval (0 = never);
+   *  Level provides onSummon and enforces the on-screen cap. */
+  public summonInterval = 0;
+  public onSummon: (() => void) | null = null;
 
   /** Apply difficulty multipliers: attack interval for timers and
    *  bullet speed for every pattern this boss fires. Called by Level
    *  on spawn and whenever difficulty is recomputed. */
   setDifficulty(intervalMult: number, bulletSpeedMult: number): void {
-    this.difficultyIntervalMult = intervalMult;
-    this.patterns.speedMult = bulletSpeedMult;
+    this.baseIntervalMult = intervalMult;
+    this.baseSpeedMult = bulletSpeedMult;
+    this.applyDifficulty();
+  }
+
+  private applyDifficulty(): void {
+    this.difficultyIntervalMult = this.baseIntervalMult * (this.enraged ? 0.7 : 1);
+    this.patterns.speedMult = this.baseSpeedMult * (this.enraged ? 1.15 : 1);
+  }
+
+  private enterEnrage(): void {
+    this.enraged = true;
+    this.applyDifficulty();
+    // Red tint: rewrite the flash-restore colours so hit flashes
+    // return to the enraged tint, not the calm colours.
+    this.ensureFlashMats();
+    for (const entry of this.flashMats!) {
+      entry.color.multiply(new THREE.Color(1.7, 0.5, 0.5));
+      entry.mat.color.copy(entry.color);
+    }
+    this.particles.emitExplosion('large', this.position.x, 0.5, this.position.z);
+    this.gameScene.spawnExplosionLight(this.position.clone(), 0xff2200, 6);
   }
 
   constructor(
@@ -148,9 +182,26 @@ export class Boss {
       }
     }
 
+    // Enrage check (once, below 30% HP)
+    if (!this.enraged && hpPercent <= Boss.ENRAGE_HP) {
+      this.enterEnrage();
+    }
+
     // Run current phase
     if (this.phases[this.currentPhaseIndex]) {
       this.phases[this.currentPhaseIndex].update(this, playerPos, deltaTime);
+    }
+
+    // Enrage extra: periodic radial burst on top of the phase kit.
+    if (this.enraged && this.timer('enrage_ring', 2.4, deltaTime)) {
+      this.patterns.spawnRadialBurst(this.position, 14, 4.5, this.elapsed * 0.7);
+    }
+
+    // Minion summoning (carrier launches interceptors, bomber drops
+    // egg-sacs that hatch as scouts — Level spawns and caps them).
+    if (this.summonInterval > 0 && this.onSummon
+        && this.timer('summon', this.summonInterval, deltaTime)) {
+      this.onSummon();
     }
   }
 
@@ -160,15 +211,8 @@ export class Boss {
 
     // Flash white via material color (bosses use MeshBasicMaterial,
     // which has no emissive — the old emissive flash never showed).
-    if (!this.flashMats) {
-      this.flashMats = [];
-      this.mesh.traverse((child) => {
-        if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshBasicMaterial) {
-          this.flashMats!.push({ mat: child.material, color: child.material.color.clone() });
-        }
-      });
-    }
-    for (const { mat } of this.flashMats) mat.color.setRGB(4, 4, 4);
+    this.ensureFlashMats();
+    for (const { mat } of this.flashMats!) mat.color.setRGB(4, 4, 4);
     this.flashTimer = 0.08;
 
     if (this.hp <= 0) {
@@ -176,6 +220,16 @@ export class Boss {
       return true;
     }
     return false;
+  }
+
+  private ensureFlashMats(): void {
+    if (this.flashMats) return;
+    this.flashMats = [];
+    this.mesh.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshBasicMaterial) {
+        this.flashMats!.push({ mat: child.material, color: child.material.color.clone() });
+      }
+    });
   }
 
   private restoreFlash(): void {

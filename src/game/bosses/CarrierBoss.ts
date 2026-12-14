@@ -19,6 +19,7 @@ export class CarrierBoss extends Boss {
     super(6000, 50000, -9, bulletManager, particles, gameScene);
     this.displayName = '航母 Boss';
     this.hitboxRadius = 4; // Half the visual width
+    this.summonInterval = 12; // Level spawns/caps the minions
     this.createVisuals();
     this.setupPhases();
   }

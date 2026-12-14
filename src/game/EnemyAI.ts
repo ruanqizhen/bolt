@@ -22,6 +22,31 @@ export class EnemyAI {
       // Skip off-screen enemies (frustum culling for AI)
       if (Math.abs(enemy.position.x) > 25 || Math.abs(enemy.position.z) > 25) continue;
 
+      // Side / pincer entry overrides the normal AI until it hands
+      // over: 'side' crosses the whole screen and leaves (Level
+      // despawns it past the far edge), 'pincer' converges on its
+      // target x, then normal AI takes over from there.
+      if (enemy.entryMode) {
+        enemy.position.x += enemy.entryVx * dt;
+        enemy.position.z += enemy.entryVz * dt;
+        enemy.aiTimer += dt;
+        if (enemy.entryMode === 'pincer') {
+          const arrived = enemy.entryVx > 0
+            ? enemy.position.x >= enemy.entryTargetX
+            : enemy.position.x <= enemy.entryTargetX;
+          if (arrived) {
+            enemy.entryMode = null;
+            enemy.entryVx = 0;
+            enemy.entryVz = 0;
+            // Re-anchor sine/patrol so x doesn't jump on handover.
+            enemy.startX = enemy.position.x;
+            enemy.aiTimer = 0;
+            enemy.sineOffset = 0;
+          }
+        }
+        continue;
+      }
+
       switch (enemy.config.ai) {
         case 'linear':
           this.updateLinear(enemy, dt, difficultySpeedMult);
