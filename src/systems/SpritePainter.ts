@@ -722,6 +722,111 @@ function wrapped(x: number, y: number, r: number, fn: (dx: number, dy: number) =
   }
 }
 
+
+/** Top-down farmhouse: shadow, roof with ridge line and two slopes. */
+function drawHouse(g: Ctx, x: number, y: number, w: number, h: number,
+                   roof: string, roofDark: string, rot: number): void {
+  g.save();
+  g.translate(x, y);
+  g.rotate(rot);
+  // ground shadow
+  g.fillStyle = 'rgba(8,20,8,0.4)';
+  g.fillRect(-w / 2 + 3, -h / 2 + 4, w, h);
+  // walls peeking out under the eaves
+  g.fillStyle = '#d8cbb2';
+  g.fillRect(-w / 2 - 1.5, -h / 2 - 1.5, w + 3, h + 3);
+  // two roof slopes, ridge along the long axis
+  const horiz = w >= h;
+  g.fillStyle = roof;
+  g.fillRect(-w / 2, -h / 2, w, h);
+  g.fillStyle = roofDark;
+  if (horiz) g.fillRect(-w / 2, 0, w, h / 2);
+  else g.fillRect(0, -h / 2, w / 2, h);
+  // ridge + roof panel lines
+  g.strokeStyle = 'rgba(0,0,0,0.45)';
+  g.lineWidth = 1.4;
+  g.beginPath();
+  if (horiz) { g.moveTo(-w / 2, 0); g.lineTo(w / 2, 0); }
+  else { g.moveTo(0, -h / 2); g.lineTo(0, h / 2); }
+  g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,0.18)';
+  g.lineWidth = 1;
+  g.strokeRect(-w / 2 + 1, -h / 2 + 1, w - 2, h - 2);
+  g.restore();
+}
+
+/** Ruined building, top-down: broken walls, collapsed roof, rubble. */
+function drawRuin(g: Ctx, rand: () => number, x: number, y: number,
+                  w: number, h: number, rot: number): void {
+  g.save();
+  g.translate(x, y);
+  g.rotate(rot);
+  // scorch / dirt apron
+  g.fillStyle = 'rgba(40,24,12,0.35)';
+  g.beginPath();
+  g.ellipse(2, 3, w * 0.72, h * 0.72, 0, 0, Math.PI * 2);
+  g.fill();
+  // floor slab
+  g.fillStyle = '#6e5a44';
+  g.fillRect(-w / 2, -h / 2, w, h);
+  // collapsed roof: tilted dark slab covering part of the floor
+  g.save();
+  g.rotate(0.16);
+  g.fillStyle = '#4a3a2c';
+  g.fillRect(-w / 2 + 2, -h / 2 + 2, w * 0.62, h * 0.7);
+  g.strokeStyle = 'rgba(0,0,0,0.5)';
+  g.lineWidth = 1.2;
+  for (let i = 1; i < 4; i++) {
+    g.beginPath();
+    g.moveTo(-w / 2 + 2 + (w * 0.62 * i) / 4, -h / 2 + 2);
+    g.lineTo(-w / 2 + 2 + (w * 0.62 * i) / 4, -h / 2 + 2 + h * 0.7);
+    g.stroke();
+  }
+  g.restore();
+  // standing wall stubs (thick light edges, gaps where they fell)
+  g.strokeStyle = '#c9b294';
+  g.lineWidth = 3.4;
+  g.lineCap = 'butt';
+  const wall = (x0: number, y0: number, x1: number, y1: number) => {
+    g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+  };
+  wall(-w / 2, -h / 2, w / 2 - w * 0.25, -h / 2);       // top, broken end
+  wall(w / 2, -h / 2 + h * 0.3, w / 2, h / 2);          // right, partial
+  wall(-w / 2, h / 2, w / 2 - w * 0.45, h / 2);         // bottom, half gone
+  wall(-w / 2, -h / 2, -w / 2, h / 2 - h * 0.2);        // left
+  // rubble speckle inside and spilling out
+  for (let i = 0; i < 26; i++) {
+    const rx = (rand() - 0.5) * w * 1.25;
+    const ry = (rand() - 0.5) * h * 1.25;
+    g.fillStyle = rand() < 0.5 ? 'rgba(201,178,148,0.8)' : 'rgba(70,52,36,0.8)';
+    g.fillRect(rx, ry, 2 + rand() * 3, 1.6 + rand() * 2.4);
+  }
+  g.restore();
+}
+
+/** Oil storage tank, top-down: rusty disc with rim and hatch. */
+function drawOilTank(g: Ctx, x: number, y: number, r: number, burnt: boolean): void {
+  g.fillStyle = 'rgba(20,12,6,0.45)';
+  g.beginPath(); g.arc(x + 3, y + 4, r, 0, Math.PI * 2); g.fill();
+  const gr = g.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r);
+  if (burnt) { gr.addColorStop(0, '#4a3a30'); gr.addColorStop(1, '#1c1410'); }
+  else { gr.addColorStop(0, '#9a8874'); gr.addColorStop(0.7, '#77644e'); gr.addColorStop(1, '#4e3c2a'); }
+  g.fillStyle = gr;
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = burnt ? '#0e0a08' : '#4a3828';
+  g.lineWidth = 1.8;
+  g.beginPath(); g.arc(x, y, r - 1, 0, Math.PI * 2); g.stroke();
+  g.strokeStyle = 'rgba(0,0,0,0.35)';
+  g.lineWidth = 1.1;
+  g.beginPath(); g.arc(x, y, r * 0.62, 0, Math.PI * 2); g.stroke();
+  // rust streaks / soot
+  g.fillStyle = burnt ? 'rgba(0,0,0,0.55)' : 'rgba(150,80,40,0.5)';
+  g.beginPath(); g.arc(x + r * 0.3, y + r * 0.25, r * 0.34, 0, Math.PI * 2); g.fill();
+  // hatch
+  g.fillStyle = burnt ? '#2c2018' : '#6e5a44';
+  g.beginPath(); g.arc(x, y, r * 0.2, 0, Math.PI * 2); g.fill();
+}
+
 function drawFarmland(g: Ctx): void {
   // aerial farmland: green field grid with roads and tree lines
   const rand = rng(12345);
@@ -762,6 +867,29 @@ function drawFarmland(g: Ctx): void {
     g.lineTo(dx + 470, dy - 40);
     g.stroke();
   }));
+  // scattered farmhouses and barns, spread over the whole tile
+  const roofs: [string, string][] = [
+    ['#a83c2a', '#7e2a1c'], ['#8a8f96', '#5e646c'], ['#7a5a3a', '#573e26'],
+    ['#b85a34', '#8a3e20'], ['#5e6e7e', '#3e4c5a'],
+  ];
+  for (let i = 0; i < 15; i++) {
+    const x = rand() * 512, y = rand() * 512;
+    const barn = i < 3;
+    const w = barn ? 42 : 24 + rand() * 16;
+    const h = barn ? 26 : 17 + rand() * 12;
+    const roof = barn ? ['#b03024', '#7e1c12'] as [string, string]
+                      : roofs[Math.floor(rand() * roofs.length)];
+    const rot = (rand() - 0.5) * 1.4;
+    // small dirt patch under each house
+    const patchR = 26 + rand() * 18;
+    wrapped(x, y, 60, (dx, dy) => {
+      g.fillStyle = 'rgba(168,148,110,0.28)';
+      g.beginPath();
+      g.ellipse(x + dx, y + dy, patchR, patchR * 0.78, rot, 0, Math.PI * 2);
+      g.fill();
+      drawHouse(g, x + dx, y + dy, w, h, roof[0], roof[1], rot);
+    });
+  }
   // tree clusters along field edges
   for (let i = 0; i < 240; i++) {
     const x = Math.floor(rand() * 8) * cell + (rand() < 0.5 ? rand() * 8 : cell - rand() * 8);
@@ -835,6 +963,110 @@ function drawDesert(g: Ctx): void {
       g.strokeStyle = 'rgba(226,178,118,0.4)';
       g.lineWidth = 1.2;
       g.stroke();
+    });
+  }
+  // --- post-apocalyptic ruins and oilfields, scattered loose ---
+  // ruined buildings spread over the whole tile
+  for (let i = 0; i < 9; i++) {
+    const x = rand() * 512, y = rand() * 512;
+    const w = 32 + rand() * 30, h = 24 + rand() * 22;
+    const rot = (rand() - 0.5) * 1.6;
+    const seed = Math.floor(rand() * 1e9);
+    wrapped(x, y, 70, (dx, dy) => {
+      drawRuin(g, rng(seed), x + dx, y + dy, w, h, rot);
+    });
+  }
+  // oil stains
+  for (let i = 0; i < 10; i++) {
+    const x = rand() * 512, y = rand() * 512;
+    const rx = 22 + rand() * 38, ry = rx * (0.5 + rand() * 0.4);
+    const rot = rand() * Math.PI;
+    wrapped(x, y, 70, (dx, dy) => {
+      g.fillStyle = 'rgba(18,12,8,0.30)';
+      g.beginPath();
+      g.ellipse(x + dx, y + dy, rx, ry, rot, 0, Math.PI * 2);
+      g.fill();
+    });
+  }
+  // storage tanks, one burnt
+  for (let i = 0; i < 7; i++) {
+    const x = rand() * 512, y = rand() * 512;
+    const r = 17 + rand() * 9;
+    const burnt = i === 0;
+    wrapped(x, y, 40, (dx, dy) => drawOilTank(g, x + dx, y + dy, r, burnt));
+  }
+  // pipelines: a few long rusty runs crossing the tile
+  for (let i = 0; i < 3; i++) {
+    let x = rand() * 512, y = rand() * 512;
+    const pts: [number, number][] = [[x, y]];
+    const ang = rand() * Math.PI * 2;
+    for (let s = 0; s < 4; s++) {
+      x += Math.cos(ang + (rand() - 0.5) * 0.7) * 90;
+      y += Math.sin(ang + (rand() - 0.5) * 0.7) * 90;
+      pts.push([x, y]);
+    }
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const r = Math.max(Math.max(...xs) - Math.min(...xs),
+                       Math.max(...ys) - Math.min(...ys)) / 2 + 4;
+    wrapped(cx, cy, r, (dx, dy) => {
+      g.strokeStyle = '#3a2c20';
+      g.lineWidth = 3.4;
+      g.beginPath();
+      g.moveTo(pts[0][0] + dx, pts[0][1] + dy);
+      for (let s = 1; s < pts.length; s++) g.lineTo(pts[s][0] + dx, pts[s][1] + dy);
+      g.stroke();
+      g.strokeStyle = 'rgba(214,164,104,0.35)';
+      g.lineWidth = 1.2;
+      g.beginPath();
+      g.moveTo(pts[0][0] + dx, pts[0][1] + dy - 1);
+      for (let s = 1; s < pts.length; s++) g.lineTo(pts[s][0] + dx, pts[s][1] + dy - 1);
+      g.stroke();
+    });
+  }
+  // derricks
+  for (let i = 0; i < 3; i++) {
+    const x = rand() * 512, y = rand() * 512;
+    const rot = rand() * Math.PI;
+    const s = 13 + rand() * 5;
+    wrapped(x, y, 34, (dx, dy) => {
+      g.save();
+      g.translate(x + dx, y + dy);
+      g.rotate(rot);
+      g.fillStyle = 'rgba(20,12,6,0.4)';
+      g.fillRect(-s + 3, -s + 4, s * 2, s * 2);
+      g.strokeStyle = '#2c2016';
+      g.lineWidth = 2.8;
+      g.strokeRect(-s, -s, s * 2, s * 2);
+      g.lineWidth = 1.7;
+      g.beginPath();
+      g.moveTo(-s, -s); g.lineTo(s, s);
+      g.moveTo(s, -s); g.lineTo(-s, s);
+      g.stroke();
+      g.fillStyle = '#57432e';
+      g.fillRect(-5, -5, 10, 10);
+      g.restore();
+    });
+  }
+  // pumpjacks
+  for (let i = 0; i < 4; i++) {
+    const x = rand() * 512, y = rand() * 512;
+    const rot = rand() * Math.PI * 2;
+    wrapped(x, y, 34, (dx, dy) => {
+      g.save();
+      g.translate(x + dx, y + dy);
+      g.rotate(rot);
+      g.fillStyle = 'rgba(20,12,6,0.45)';
+      g.fillRect(-18, -3, 38, 11);
+      g.fillStyle = '#7a4a28';
+      g.fillRect(-20, -3.4, 40, 6.8);
+      g.fillStyle = '#5e3820';
+      g.fillRect(-4.5, -7, 9, 14);
+      g.beginPath();
+      g.moveTo(20, -3.4); g.lineTo(27, 2.2); g.lineTo(20, 5.6);
+      g.closePath(); g.fill();
+      g.restore();
     });
   }
   // dry washes
