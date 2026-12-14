@@ -885,6 +885,82 @@ function drawLake(g: Ctx, rand: () => number, cx: number, cy: number, r: number)
   });
 }
 
+
+/** Forest stands painted into the ground texture: scalloped
+ *  canopies, sunlit top-left, ground shadow, painted back-to-front.
+ *  Painted after lakes and before houses, so trees can fringe a
+ *  lake but never grow on a roof. Desert gets sparse dry scrub. */
+function drawForest(g: Ctx, rand: () => number, clusters: number, dry: boolean): void {
+  for (let i = 0; i < clusters; i++) {
+    const cx = rand() * 512, cy = rand() * 512;
+    const clusterR = 38 + rand() * 52;
+    const treeCount = 8 + Math.floor(rand() * 9);
+    const trees = Array.from({ length: treeCount }, () => {
+      const a = rand() * Math.PI * 2;
+      const d = Math.sqrt(rand()) * clusterR;
+      return {
+        x: cx + Math.cos(a) * d,
+        y: cy + Math.sin(a) * d * 0.8,
+        r: (dry ? 7 : 10) + rand() * (dry ? 7 : 11),
+        hue: dry ? 42 + rand() * 28 : 95 + rand() * 45,
+      };
+    }).sort((a, b) => a.y - b.y);
+    for (const t of trees) {
+      const lobes = 7 + Math.floor(rand() * 4);
+      const radii = Array.from({ length: lobes }, () => t.r * (0.78 + rand() * 0.34));
+      const tufts = Array.from({ length: 4 }, () => ({
+        dx: (rand() - 0.5) * t.r * 0.9,
+        dy: (rand() - 0.5) * t.r * 0.9 - t.r * 0.15,
+        r: t.r * (0.22 + rand() * 0.2),
+      }));
+      const blob = (x: number, y: number) => {
+        const pts = radii.map((rr, j) => {
+          const a = (j / lobes) * Math.PI * 2;
+          return [x + Math.cos(a) * rr, y + Math.sin(a) * rr * 0.88] as const;
+        });
+        g.beginPath();
+        for (let j = 0; j < lobes; j++) {
+          const p0 = pts[(j + lobes - 1) % lobes];
+          const p1 = pts[j];
+          const p2 = pts[(j + 1) % lobes];
+          const p3 = pts[(j + 2) % lobes];
+          if (j === 0) g.moveTo(p1[0], p1[1]);
+          g.bezierCurveTo(
+            p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6,
+            p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6,
+            p2[0], p2[1]);
+        }
+        g.closePath();
+      };
+      wrapped(t.x, t.y, t.r * 1.5, (ox, oy) => {
+        const x = t.x + ox, y = t.y + oy;
+        g.fillStyle = dry ? 'rgba(40,26,12,0.4)' : 'rgba(8,28,10,0.42)';
+        blob(x + t.r * 0.22, y + t.r * 0.3);
+        g.fill();
+        const grad = g.createRadialGradient(
+          x - t.r * 0.35, y - t.r * 0.4, t.r * 0.1, x, y, t.r * 1.15);
+        const sat = dry ? 38 : 48;
+        grad.addColorStop(0, `hsl(${t.hue}, ${sat}%, ${dry ? 27 : 32}%)`);
+        grad.addColorStop(0.45, `hsl(${t.hue}, ${sat - 2}%, ${dry ? 20 : 23}%)`);
+        grad.addColorStop(0.8, `hsl(${t.hue}, ${sat - 4}%, ${dry ? 16 : 18}%)`);
+        grad.addColorStop(1, `hsl(${t.hue}, ${sat - 6}%, ${dry ? 12 : 13}%)`);
+        g.fillStyle = grad;
+        blob(x, y);
+        g.fill();
+        for (const tuft of tufts) {
+          const tg = g.createRadialGradient(x + tuft.dx, y + tuft.dy, 0, x + tuft.dx, y + tuft.dy, tuft.r);
+          tg.addColorStop(0, `hsla(${t.hue + 12}, ${sat + 4}%, ${dry ? 34 : 40}%, 0.4)`);
+          tg.addColorStop(1, `hsla(${t.hue + 12}, ${sat + 4}%, ${dry ? 34 : 40}%, 0)`);
+          g.fillStyle = tg;
+          g.beginPath();
+          g.arc(x + tuft.dx, y + tuft.dy, tuft.r, 0, Math.PI * 2);
+          g.fill();
+        }
+      });
+    }
+  }
+}
+
 function drawFarmland(g: Ctx): void {
   // aerial farmland: green field grid with roads and tree lines
   const rand = rng(12345);
@@ -928,6 +1004,7 @@ function drawFarmland(g: Ctx): void {
   // two lakes, painted before the houses so roofs stay on top
   drawLake(g, rand, 90 + rand() * 140, 90 + rand() * 140, 52 + rand() * 22);
   drawLake(g, rand, 300 + rand() * 140, 300 + rand() * 140, 44 + rand() * 20);
+  drawForest(g, rand, 8, false);
   // scattered farmhouses and barns, spread over the whole tile
   const roofs: [string, string][] = [
     ['#a83c2a', '#7e2a1c'], ['#8a8f96', '#5e646c'], ['#7a5a3a', '#573e26'],
@@ -949,18 +1026,6 @@ function drawFarmland(g: Ctx): void {
       g.ellipse(x + dx, y + dy, patchR, patchR * 0.78, rot, 0, Math.PI * 2);
       g.fill();
       drawHouse(g, x + dx, y + dy, w, h, roof[0], roof[1], rot);
-    });
-  }
-  // tree clusters along field edges
-  for (let i = 0; i < 240; i++) {
-    const x = Math.floor(rand() * 8) * cell + (rand() < 0.5 ? rand() * 8 : cell - rand() * 8);
-    const y = rand() * 512;
-    const r = 2.6 + rand() * 3.4;
-    g.fillStyle = 'rgba(16,36,14,0.8)';
-    wrapped(x, y, r, (dx, dy) => {
-      g.beginPath();
-      g.arc(x + dx, y + dy, r, 0, Math.PI * 2);
-      g.fill();
     });
   }
 }
@@ -1026,6 +1091,7 @@ function drawDesert(g: Ctx): void {
       g.stroke();
     });
   }
+  drawForest(g, rand, 3, true);
   // --- post-apocalyptic ruins and oilfields, scattered loose ---
   // ruined buildings spread over the whole tile
   for (let i = 0; i < 9; i++) {

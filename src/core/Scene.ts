@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { TextureManager } from '../systems/TextureManager';
-import { ProceduralBackgroundGenerator } from './ProceduralBackgroundGenerator';
 
 /** Wrap a scrolling texture offset into [0, 1). Offsets otherwise grow
  *  without bound over a long session and lose float precision in the
@@ -29,9 +28,6 @@ export class GameScene {
   // Atmospheric dust motes
   private dustParticles!: THREE.Points;
   private dustVelocities: Float32Array = new Float32Array(0);
-
-  // Procedural background (forest layer)
-  private bgGenerator: ProceduralBackgroundGenerator | null = null;
 
   // Materials
   private groundMat!: THREE.MeshBasicMaterial;
@@ -72,8 +68,6 @@ export class GameScene {
     this.createGroundLayer();
     this.createCloudLayer();
 
-    // Initialize procedural background for land environment
-    this.bgGenerator = new ProceduralBackgroundGenerator(this.scene);
   }
 
   private setupLighting(): void {
@@ -303,11 +297,6 @@ export class GameScene {
         this.oceanMat.uniforms.uTexture.value = tex;
       }
       this.groundPlane.material = this.oceanMat;
-      // Hide procedural background for ocean
-      if (this.bgGenerator) {
-        this.bgGenerator.dispose();
-        this.bgGenerator = null;
-      }
     } else {
       this.groundPlane.material = this.groundMat;
       // Change background texture based on level
@@ -321,15 +310,6 @@ export class GameScene {
         this.groundTexture.repeat.set(4, 4);
         this.groundMat.map = newTexture;
         this.groundMat.needsUpdate = true;
-      }
-      // Procedural forest: full woods on farmland, sparse scrub
-      // on desert (no lakes there — it stays dry). Ocean disposes it
-      // above. Recreate when the density changes (stage 1 -> 2 is
-      // land -> land, so existence alone isn't enough).
-      const forestDensity = levelNum === 2 ? 0.3 : 1;
-      if (!this.bgGenerator || this.bgGenerator.forestDensity !== forestDensity) {
-        this.bgGenerator?.dispose();
-        this.bgGenerator = new ProceduralBackgroundGenerator(this.scene, forestDensity);
       }
     }
   }
@@ -408,10 +388,6 @@ export class GameScene {
         this.groundTexture.offset.y + this.groundSpeed * deltaTime * 0.05
       );
 
-      // Update procedural background (forest) with same scroll
-      if (this.bgGenerator) {
-        this.bgGenerator.update(deltaTime, this.groundSpeed);
-      }
     } else {
       this.oceanMat.uniforms.uTime.value = this.time;
       
@@ -482,10 +458,6 @@ export class GameScene {
   }
 
   dispose(): void {
-    if (this.bgGenerator) {
-      this.bgGenerator.dispose();
-      this.bgGenerator = null;
-    }
 
     // Release GPU resources for everything in the scene.
     // scene.clear() alone only detaches objects; geometries and
