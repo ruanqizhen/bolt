@@ -30,7 +30,7 @@ export class GameScene {
   private dustParticles!: THREE.Points;
   private dustVelocities: Float32Array = new Float32Array(0);
 
-  // Procedural background (forests and lakes)
+  // Procedural background (forest layer)
   private bgGenerator: ProceduralBackgroundGenerator | null = null;
 
   // Materials
@@ -322,8 +322,8 @@ export class GameScene {
         this.groundMat.map = newTexture;
         this.groundMat.needsUpdate = true;
       }
-      // Procedural forest/lakes: full woods on farmland, sparse
-      // scrub on desert (lakes stay, as oases). Ocean disposes it
+      // Procedural forest: full woods on farmland, sparse scrub
+      // on desert (no lakes there — it stays dry). Ocean disposes it
       // above. Recreate when the density changes (stage 1 -> 2 is
       // land -> land, so existence alone isn't enough).
       const forestDensity = levelNum === 2 ? 0.3 : 1;
@@ -408,7 +408,7 @@ export class GameScene {
         this.groundTexture.offset.y + this.groundSpeed * deltaTime * 0.05
       );
 
-      // Update procedural background (forests and lakes) with same scroll
+      // Update procedural background (forest) with same scroll
       if (this.bgGenerator) {
         this.bgGenerator.update(deltaTime, this.groundSpeed);
       }

@@ -8,27 +8,26 @@ function wrapOffset(x: number): number {
 }
 
 /**
- * ProceduralBackgroundGenerator — Creates random forests and lakes
- * on the ground terrain using shader-based procedural generation.
+ * ProceduralBackgroundGenerator — Random forest layer over the
+ * ground terrain. Lakes are painted into the farmland ground
+ * texture itself (under the houses) in SpritePainter, so no lake
+ * layer floats above the roofs; the desert stays dry.
  */
 export class ProceduralBackgroundGenerator {
   private forestTexture!: THREE.CanvasTexture;
-  private lakeTexture!: THREE.CanvasTexture;
   private scene: THREE.Scene;
   private forestMesh!: THREE.Mesh;
-  private lakeMesh!: THREE.Mesh;
   private time = 0;
   private seed = Math.random() * 1000;
   /** Forest cluster density: 1 = farmland woods, ~0.3 = sparse
-   *  desert scrub around the oasis lakes (lakes are unaffected). */
+   *  desert scrub. */
   public readonly forestDensity: number;
 
   constructor(scene: THREE.Scene, forestDensity = 1) {
     this.scene = scene;
     this.forestDensity = forestDensity;
     this.generateTextures();
-    this.createLakeLayer(); // Create lake first (bottom layer)
-    this.createForestLayer(); // Create forest on top
+    this.createForestLayer();
   }
 
   private generateTextures(): void {
@@ -40,21 +39,6 @@ export class ProceduralBackgroundGenerator {
     forestCanvas.height = size;
     const forestCtx = forestCanvas.getContext('2d')!;
 
-    // Generate lake texture using canvas
-    const lakeCanvas = document.createElement('canvas');
-    lakeCanvas.width = size;
-    lakeCanvas.height = size;
-    const lakeCtx = lakeCanvas.getContext('2d')!;
-
-    // Clear with transparent
-    forestCtx.clearRect(0, 0, size, size);
-    lakeCtx.clearRect(0, 0, size, size);
-
-    // Generate random forest clusters
-    this.generateForestClusters(forestCtx, size);
-
-    // Generate random lake shapes
-    this.generateLakeShapes(lakeCtx, size);
 
     // Create textures
     this.forestTexture = new THREE.CanvasTexture(forestCanvas);
@@ -62,10 +46,6 @@ export class ProceduralBackgroundGenerator {
     this.forestTexture.wrapT = THREE.RepeatWrapping;
     this.forestTexture.repeat.set(4, 4); // Match ground texture repeat
 
-    this.lakeTexture = new THREE.CanvasTexture(lakeCanvas);
-    this.lakeTexture.wrapS = THREE.RepeatWrapping;
-    this.lakeTexture.wrapT = THREE.RepeatWrapping;
-    this.lakeTexture.repeat.set(4, 4); // Match ground texture repeat
   }
 
   /** Draw fn at (x, y) plus wrapped copies so shapes crossing the
@@ -191,78 +171,6 @@ export class ProceduralBackgroundGenerator {
     }
   }
 
-  private generateLakeShapes(ctx: CanvasRenderingContext2D, size: number): void {
-    const lakeCount = 3 + Math.floor(Math.random() * 3);
-
-    for (let i = 0; i < lakeCount; i++) {
-      const cx = Math.random() * size;
-      const cy = Math.random() * size;
-      const lakeR = 46 + Math.random() * 58;
-      const squashY = 0.55 + Math.random() * 0.25;
-
-      // One shoreline shape, reused at several scales for the
-      // sand rim / shallows / deep water so the bands nest cleanly.
-      const points = 9 + Math.floor(Math.random() * 4);
-      const radii = Array.from({ length: points }, () => lakeR * (0.72 + Math.random() * 0.45));
-      const scaled = (k: number) => radii.map((r) => r * k);
-
-      // Sparkle glints, fixed per lake so wrapped copies match.
-      const glints = Array.from({ length: 14 }, () => ({
-        dx: (Math.random() - 0.5) * lakeR * 1.5,
-        dy: (Math.random() - 0.5) * lakeR * 1.5 * squashY,
-        len: 4 + Math.random() * 9,
-        a: 0.25 + Math.random() * 0.5,
-      }));
-
-      this.drawWrapped(ctx, size, cx, cy, lakeR * 1.6, (ox, oy) => {
-        const x = cx + ox;
-        const y = cy + oy;
-
-        // Sandy shore rim.
-        ctx.fillStyle = 'rgba(196, 178, 128, 0.9)';
-        this.blobPath(ctx, x, y, scaled(1.05), squashY);
-        ctx.fill();
-
-        // Shallows: pale turquoise at the water's edge.
-        ctx.fillStyle = 'rgba(94, 178, 196, 0.95)';
-        this.blobPath(ctx, x, y, scaled(1.0), squashY);
-        ctx.fill();
-
-        // Open water: radial gradient, bright centre-left where the
-        // sky reflects, deepening toward the far shore.
-        const grad = ctx.createRadialGradient(
-          x - lakeR * 0.25, y - lakeR * 0.2, lakeR * 0.1,
-          x, y, lakeR * 1.05,
-        );
-        grad.addColorStop(0, 'rgba(64, 150, 190, 0.98)');
-        grad.addColorStop(0.55, 'rgba(38, 112, 160, 0.98)');
-        grad.addColorStop(1, 'rgba(24, 78, 128, 0.98)');
-        ctx.fillStyle = grad;
-        this.blobPath(ctx, x, y, scaled(0.88), squashY);
-        ctx.fill();
-
-        // Deep centre.
-        const deep = ctx.createRadialGradient(x, y, 0, x, y, lakeR * 0.55);
-        deep.addColorStop(0, 'rgba(18, 64, 110, 0.55)');
-        deep.addColorStop(1, 'rgba(18, 64, 110, 0)');
-        ctx.fillStyle = deep;
-        this.blobPath(ctx, x, y, scaled(0.6), squashY);
-        ctx.fill();
-
-        // Sun glints: short bright strokes on the surface.
-        ctx.lineCap = 'round';
-        for (const g of glints) {
-          ctx.strokeStyle = `rgba(230, 248, 255, ${g.a})`;
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.moveTo(x + g.dx - g.len / 2, y + g.dy);
-          ctx.lineTo(x + g.dx + g.len / 2, y + g.dy);
-          ctx.stroke();
-        }
-      });
-    }
-  }
-
   private createForestLayer(): void {
     const forestGeom = new THREE.PlaneGeometry(80, 80, 32, 32);
 
@@ -343,76 +251,8 @@ export class ProceduralBackgroundGenerator {
 
     this.forestMesh = new THREE.Mesh(forestGeom, forestMat);
     this.forestMesh.rotation.x = -Math.PI / 2;
-    this.forestMesh.position.y = -1.85; // Below lake layer
+    this.forestMesh.position.y = -1.85; // Above ground (-2), below clouds (-1.5)
     this.scene.add(this.forestMesh);
-  }
-
-  private createLakeLayer(): void {
-    const lakeGeom = new THREE.PlaneGeometry(80, 80, 64, 64);
-
-    const lakeMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uLakeTexture: { value: this.lakeTexture },
-        uTime: { value: 0 },
-        uTextureRepeat: { value: 4.0 },
-        uTextureOffset: { value: new THREE.Vector2(0, 0) },
-      },
-      vertexShader: `
-        varying vec2 vUv;
-        varying vec3 vPosition;
-
-        void main() {
-          vUv = uv;
-          vec3 pos = position;
-          // Local +z is world +y (rotation.x = -PI/2): lift the lake
-          // to y=-1.60, above the forest base (-1.85). This used to
-          // be pos.z -= 0.2, sinking it to -1.95 under the forest.
-          pos.z += 0.15;
-          vPosition = pos;
-          gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(pos, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform sampler2D uLakeTexture;
-        uniform float uTime;
-        uniform float uTextureRepeat;
-        uniform vec2 uTextureOffset;
-        varying vec2 vUv;
-        varying vec3 vPosition;
-
-        void main() {
-          vec2 uv = (vUv * uTextureRepeat) + uTextureOffset;
-          vec4 lakeColor = texture2D(uLakeTexture, uv);
-
-          if (lakeColor.a < 0.02) discard;
-
-          // Water colour (sand rim, shallows, deep centre, painted
-          // glints) lives in the texture. The shader animates a
-          // drifting sun-sparkle over the open water: blue-dominant
-          // pixels are water, the sandy rim stays still.
-          float water = smoothstep(0.05, 0.25, lakeColor.b - lakeColor.r);
-          float sparkle = 0.0;
-          for (int i = 0; i < 3; i++) {
-            float t = uTime * (0.9 + float(i) * 0.55);
-            sparkle += sin(vPosition.x * 3.1 + t + float(i) * 2.1)
-                     * cos(vPosition.y * 2.6 - t * 0.8);
-          }
-          sparkle = pow(clamp(sparkle / 3.0 * 0.5 + 0.5, 0.0, 1.0), 6.0);
-
-          vec3 finalColor = lakeColor.rgb + vec3(0.9, 0.97, 1.0) * sparkle * water * 0.35;
-
-          gl_FragColor = vec4(finalColor, lakeColor.a * 0.97);
-        }
-      `,
-      transparent: true,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-
-    this.lakeMesh = new THREE.Mesh(lakeGeom, lakeMat);
-    this.lakeMesh.rotation.x = -Math.PI / 2;
-    this.lakeMesh.position.y = -1.75; // Above forest layer
-    this.scene.add(this.lakeMesh);
   }
 
   update(deltaTime: number, groundScrollSpeed: number = 1.0): void {
@@ -430,22 +270,10 @@ export class ProceduralBackgroundGenerator {
       }
     }
     
-    if (this.lakeTexture) {
-      this.lakeTexture.offset.y = wrapOffset(this.lakeTexture.offset.y + scrollAmount);
-      // Also update shader uniform for lake
-      if (this.lakeMesh) {
-        const lakeMat = this.lakeMesh.material as THREE.ShaderMaterial;
-        lakeMat.uniforms.uTextureOffset.value.copy(this.lakeTexture.offset);
-      }
-    }
-
     if (this.forestMesh) {
       (this.forestMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = this.time;
     }
 
-    if (this.lakeMesh) {
-      (this.lakeMesh.material as THREE.ShaderMaterial).uniforms.uTime.value = this.time;
-    }
   }
 
   regenerate(): void {
@@ -455,23 +283,15 @@ export class ProceduralBackgroundGenerator {
       (this.forestMesh.material as THREE.Material).dispose();
       this.forestMesh.geometry.dispose();
     }
-    if (this.lakeMesh) {
-      this.scene.remove(this.lakeMesh);
-      (this.lakeMesh.material as THREE.Material).dispose();
-      this.lakeMesh.geometry.dispose();
-    }
 
     // Dispose the old canvas textures before generateTextures()
     // overwrites the fields — otherwise their GPU allocations leak
     // on every regenerate.
     this.forestTexture.dispose();
-    this.lakeTexture.dispose();
 
-    // Generate new random textures (same layer order as constructor:
-    // lake first, forest on top)
+    // Generate a new random forest texture
     this.seed = Math.random() * 1000;
     this.generateTextures();
-    this.createLakeLayer();
     this.createForestLayer();
   }
 
@@ -481,12 +301,6 @@ export class ProceduralBackgroundGenerator {
       (this.forestMesh.material as THREE.Material).dispose();
       this.forestMesh.geometry.dispose();
     }
-    if (this.lakeMesh) {
-      this.scene.remove(this.lakeMesh);
-      (this.lakeMesh.material as THREE.Material).dispose();
-      this.lakeMesh.geometry.dispose();
-    }
     this.forestTexture.dispose();
-    this.lakeTexture.dispose();
   }
 }

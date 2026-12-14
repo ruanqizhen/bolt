@@ -827,6 +827,64 @@ function drawOilTank(g: Ctx, x: number, y: number, r: number, burnt: boolean): v
   g.beginPath(); g.arc(x, y, r * 0.2, 0, Math.PI * 2); g.fill();
 }
 
+
+/** Lake painted into the farmland texture (under the houses, so
+ *  water never covers a roof): sand rim, shallows, deep centre,
+ *  sun glints. Smooth blob shoreline via quadratic midpoints. */
+function drawLake(g: Ctx, rand: () => number, cx: number, cy: number, r: number): void {
+  const squashY = 0.6 + rand() * 0.2;
+  const points = 9 + Math.floor(rand() * 4);
+  const radii = Array.from({ length: points }, () => r * (0.72 + rand() * 0.45));
+  const glints = Array.from({ length: 12 }, () => ({
+    dx: (rand() - 0.5) * r * 1.5,
+    dy: (rand() - 0.5) * r * 1.5 * squashY,
+    len: 4 + rand() * 9,
+    a: 0.25 + rand() * 0.5,
+  }));
+  const blob = (ox: number, oy: number, k: number) => {
+    const pts = radii.map((rr, i) => {
+      const a = (i / points) * Math.PI * 2;
+      return [cx + ox + Math.cos(a) * rr * k, cy + oy + Math.sin(a) * rr * k * squashY] as const;
+    });
+    g.beginPath();
+    for (let i = 0; i < points; i++) {
+      const p = pts[i];
+      const q = pts[(i + 1) % points];
+      const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
+      if (i === 0) g.moveTo(mx, my);
+      else g.quadraticCurveTo(p[0], p[1], mx, my);
+    }
+    g.closePath();
+  };
+  wrapped(cx, cy, r * 1.7, (ox, oy) => {
+    g.fillStyle = 'rgba(196,178,128,0.9)';
+    blob(ox, oy, 1.06); g.fill();
+    g.fillStyle = 'rgba(94,178,196,0.95)';
+    blob(ox, oy, 1.0); g.fill();
+    const grad = g.createRadialGradient(
+      cx + ox - r * 0.25, cy + oy - r * 0.2, r * 0.1, cx + ox, cy + oy, r * 1.05);
+    grad.addColorStop(0, 'rgba(64,150,190,0.98)');
+    grad.addColorStop(0.55, 'rgba(38,112,160,0.98)');
+    grad.addColorStop(1, 'rgba(24,78,128,0.98)');
+    g.fillStyle = grad;
+    blob(ox, oy, 0.88); g.fill();
+    const deep = g.createRadialGradient(cx + ox, cy + oy, 0, cx + ox, cy + oy, r * 0.55);
+    deep.addColorStop(0, 'rgba(18,64,110,0.55)');
+    deep.addColorStop(1, 'rgba(18,64,110,0)');
+    g.fillStyle = deep;
+    blob(ox, oy, 0.6); g.fill();
+    g.lineCap = 'round';
+    for (const gl of glints) {
+      g.strokeStyle = `rgba(230,248,255,${gl.a})`;
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(cx + ox + gl.dx - gl.len / 2, cy + oy + gl.dy);
+      g.lineTo(cx + ox + gl.dx + gl.len / 2, cy + oy + gl.dy);
+      g.stroke();
+    }
+  });
+}
+
 function drawFarmland(g: Ctx): void {
   // aerial farmland: green field grid with roads and tree lines
   const rand = rng(12345);
@@ -867,6 +925,9 @@ function drawFarmland(g: Ctx): void {
     g.lineTo(dx + 470, dy - 40);
     g.stroke();
   }));
+  // two lakes, painted before the houses so roofs stay on top
+  drawLake(g, rand, 90 + rand() * 140, 90 + rand() * 140, 52 + rand() * 22);
+  drawLake(g, rand, 300 + rand() * 140, 300 + rand() * 140, 44 + rand() * 20);
   // scattered farmhouses and barns, spread over the whole tile
   const roofs: [string, string][] = [
     ['#a83c2a', '#7e2a1c'], ['#8a8f96', '#5e646c'], ['#7a5a3a', '#573e26'],
